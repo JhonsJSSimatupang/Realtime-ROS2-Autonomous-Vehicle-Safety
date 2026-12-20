@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>ca_bridge</name>
+  <version>0.1.0</version>
+  <description>UDP bridge and TTC/AEB + Stanley collision avoidance nodes for UE 5.8 and MATLAB/Simulink</description>
+  <maintainer email="team@example.com">ROS2 Collision Avoidance Team</maintainer>
+  <license>BSD-2-Clause</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

@@ -1,0 +1,1011 @@
+"""
+MGSC 2026 — CARLA 0.9.15 + ROS 2 + MATLAB Paper-Grounded Autonomous Simulator
+Matches the exact HUD sketch:
+  - Starting Menu: "Sambung ROS 2 untuk MATLAB" (IP/Port, Stage/Weather, Latency/Noise, Mode)
+  - Main View: CARLA 3D Camera (Switch FPP / TPP with [V] key)
+  - Top-Left PiP:   [LiDAR]  Real-time 3D Rainbow Point Cloud (Velodyne/Ouster style, 3D tilt + range rings)
+  - Top-Right In:   [Map]    Live A -> B Minimap with route, ego arrow, cars, & pedestrians
+  - Top-Right Out:  [ComVis] Front Camera + 3D-projected 2D Bounding Boxes (CAR / PERSON / RED LIGHT)
+
+Control algorithms grounded in verified papers:
+  - Stanley Lateral Controller (Hoffmann et al., IEEE ACC 2007)
+  - Time-to-Collision (TTC) Risk Metric (Vogel, 2003; DTTCNet IEEE 2024)
+  - Safe RL (Q-Learning) + CBF/TTC Safety Shield (q_table.json)
+  - ROS 2 DDS Timing & Latency Injection (Macenski et al., Science Robotics 2022; Casini et al., ECRTS 2019)
+"""
+import argparse
+import collections
+import heapq
+import json
+import math
+import os
+import random
+import socket
+import time
+import tkinter as tk
+from tkinter import ttk
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+Q_TABLE_PATH = os.path.join(ROOT, "src", "ros2_ws", "src", "ca_bridge", "ca_bridge", "q_table.json")
+ACTIONS = ("CRUISE_HOME", "OVERTAKE_RIGHT", "OVERTAKE_LEFT", "BRAKE")
+
+WEATHERS = ("ClearNoon", "ClearSunset", "HardRainNoon", "WetCloudySunset", "SoftRainSunset", "HardRainNight")
+TOWNS = ("Town10HD_Opt", "Town03", "Town01", "Town02", "Town04", "Town05")
+
+
+def load_q_table():
+    if os.path.exists(Q_TABLE_PATH):
+        try:
+            with open(Q_TABLE_PATH, "r", encoding="utf-8") as fh:
+                return json.load(fh)["q_table"]
+        except Exception:
+            pass
+    q = [[0.0, 0.0, 0.0, 0.0] for _ in range(16)]
+    for s in range(16):
+        hb, rb, lb = (s >> 3) & 1, (s >> 2) & 1, (s >> 1) & 1
+        q[s][1 if (hb and not rb) else (2 if (hb and not lb) else (3 if hb else 0))] = 10.0
+    return q
+
+
+def wrap_angle(a):
+    while a > math.pi:
+        a -= 2.0 * math.pi
+    while a < -math.pi:
+        a += 2.0 * math.pi
+    return a
+
+
+def build_rainbow_lut(n=256):
+    lut = []
+    for i in range(n):
+        t = i / float(n - 1)
+        r = int(255 * max(0.0, min(1.0, 1.5 - abs(4.0 * t - 3.0))))
+        g = int(255 * max(0.0, min(1.0, 1.5 - abs(4.0 * t - 2.0))))
+        b = int(255 * max(0.0, min(1.0, 1.5 - abs(4.0 * t - 1.0))))
+        lut.append((r, g, b))
+    return lut
+
+
+RAINBOW_LUT = build_rainbow_lut(256)
+
+
+# ----------------------------------------------------------------------
+# 1. Paper-Grounded Safe RL + CBF/TTC Shield + Waypoint Stanley Controller
+# ----------------------------------------------------------------------
+class PaperController:
+    def __init__(self, mode="rl_shield", v_ref=9.0, k_stanley=0.95, ttc_aeb=1.8):
+        self.mode = mode
+        self.v_ref = v_ref
+        self.k_stanley = k_stanley
+        self.ttc_aeb = ttc_aeb
+        self.Q = load_q_table()
+        self.shield_overrides = 0
+
+    def compute(self, ego_speed, heading_err, cross_track_err, obstacles, red_light=False,
+                can_overtake_left=False, can_overtake_right=False, lidar_front_block=False):
+        # obstacles: list of {"rel_x", "rel_y", "kind"} in ego frame (x forward, y right)
+        # Only react to obstacles actually inside our lane corridor (not oncoming/sidewalk!)
+        front_dists = [o["rel_x"] for o in obstacles if 0.8 <= o["rel_x"] <= 18.0 and abs(o["rel_y"]) < 1.55]
+        min_front = min(front_dists) if front_dists else 99.0
+        hb = lidar_front_block or bool(front_dists)
+        rb = (not can_overtake_right) or any(-4.0 <= o["rel_x"] <= 18.0 and 1.6 <= o["rel_y"] <= 5.0 for o in obstacles)
+        lb = (not can_overtake_left) or any(-4.0 <= o["rel_x"] <= 18.0 and -5.0 <= o["rel_y"] <= -1.6 for o in obstacles)
+
+        min_ttc = 99.0
+        for o in obstacles:
+            if o["rel_x"] > 0.8 and abs(o["rel_y"]) < 1.65 and ego_speed > 0.3:
+                min_ttc = min(min_ttc, max(0.05, o["rel_x"] - 3.2) / ego_speed)
+
+        if self.mode == "rl_shield":
+            s_idx = (int(hb) << 3) | (int(rb) << 2) | (int(lb) << 1) | 1
+            rl_act = ACTIONS[max(range(4), key=lambda i: self.Q[s_idx][i])]
+            safe_act = rl_act
+            shield = False
+            if (rl_act == "CRUISE_HOME" and hb) or (rl_act == "OVERTAKE_RIGHT" and rb) or (rl_act == "OVERTAKE_LEFT" and lb):
+                shield = True
+                self.shield_overrides += 1
+                if not rb:
+                    safe_act = "OVERTAKE_RIGHT"
+                elif not lb:
+                    safe_act = "OVERTAKE_LEFT"
+                elif min_front > 8.5 and not lidar_front_block and not red_light:
+                    safe_act = "FOLLOW_ACC"
+                else:
+                    safe_act = "BRAKE"
+        else:
+            rl_act, shield = "FSM_RULE", False
+            safe_act = ("OVERTAKE_RIGHT" if not rb else ("OVERTAKE_LEFT" if not lb else ("FOLLOW_ACC" if min_front > 8.5 else "BRAKE"))) if hb else "CRUISE_HOME"
+
+        if red_light or lidar_front_block or (min_ttc < self.ttc_aeb and safe_act not in ("OVERTAKE_RIGHT", "OVERTAKE_LEFT")):
+            if safe_act != "BRAKE":
+                shield = True
+                self.shield_overrides += 1
+            safe_act = "BRAKE"
+
+        # Gentle lateral offset ONLY when a real drivable adjacent lane exists!
+        if safe_act == "OVERTAKE_RIGHT" and can_overtake_right:
+            lat_offset, v_target, brake = 2.8, self.v_ref * 0.72, 0.0
+        elif safe_act == "OVERTAKE_LEFT" and can_overtake_left:
+            lat_offset, v_target, brake = -2.8, self.v_ref * 0.72, 0.0
+        elif safe_act == "FOLLOW_ACC":
+            lat_offset, v_target, brake = 0.0, self.v_ref * 0.55, 0.0
+        elif safe_act == "BRAKE":
+            lat_offset, v_target, brake = 0.0, 0.0, 0.85
+        else:
+            safe_act = "CRUISE_HOME"
+            lat_offset, v_target, brake = 0.0, self.v_ref, 0.0
+
+        # Stanley Steering Law (Hoffmann et al., IEEE ACC 2007)
+        cte = cross_track_err + lat_offset
+        steer = heading_err + math.atan2(self.k_stanley * cte, max(3.5, ego_speed))
+        steer = max(-0.38, min(0.38, steer))
+        throttle = max(0.0, min(0.68, (v_target - ego_speed) * 0.25)) if brake == 0.0 else 0.0
+
+        return {
+            "state": safe_act, "rl_action": rl_act, "shield": shield,
+            "throttle": round(throttle, 3), "brake": round(brake, 3),
+            "steer": round(steer, 4), "min_ttc": round(min_ttc, 2),
+        }
+
+
+# ----------------------------------------------------------------------
+# 2. 3D -> 2D Pinhole Projection for ComVis Bounding Boxes
+# ----------------------------------------------------------------------
+def project_point_to_cam(wx, wy, wz, cam_tf, img_w, img_h, fov_deg):
+    loc = cam_tf.location
+    dx, dy, dz = wx - loc.x, wy - loc.y, wz - loc.z
+    yaw = math.radians(cam_tf.rotation.yaw)
+    pitch = math.radians(cam_tf.rotation.pitch)
+
+    cy, sy = math.cos(-yaw), math.sin(-yaw)
+    cp, sp = math.cos(-pitch), math.sin(-pitch)
+
+    # Rotate world delta into camera local frame (x forward, y right, z up)
+    x1 = dx * cy - dy * sy
+    y1 = dx * sy + dy * cy
+    z1 = dz
+
+    x_cam = x1 * cp - z1 * sp
+    z_cam = x1 * sp + z1 * cp
+    y_cam = y1
+
+    if x_cam <= 1.2:
+        return None
+    f = (img_w / 2.0) / math.tan(math.radians(fov_deg / 2.0))
+    u = (img_w / 2.0) + (y_cam / x_cam) * f
+    v = (img_h / 2.0) - (z_cam / x_cam) * f
+    return u, v, x_cam
+
+
+# ----------------------------------------------------------------------
+# 2.5 Lightweight A* Road Route Planner (A -> B on CARLA Waypoints)
+# ----------------------------------------------------------------------
+def build_waypoint_key(wp):
+    return (wp.road_id, wp.lane_id, int(round(wp.s / 5.0)))
+
+
+def plan_route_waypoints(cmap, carla_mod, start_loc, dest_loc, step=5.0, max_iters=600):
+    """Compute a drivable road-following route [(x, y), ...] from A to B using A*."""
+    start_wp = cmap.get_waypoint(start_loc, project_to_road=True, lane_type=carla_mod.LaneType.Driving)
+    goal_wp = cmap.get_waypoint(dest_loc, project_to_road=True, lane_type=carla_mod.LaneType.Driving)
+    if start_wp is None or goal_wp is None:
+        return []
+    gx, gy = goal_wp.transform.location.x, goal_wp.transform.location.y
+
+    def heur(loc):
+        return math.hypot(loc.x - gx, loc.y - gy)
+
+    start_k = build_waypoint_key(start_wp)
+    pq = [(heur(start_wp.transform.location), 0.0, 0, start_wp, start_k)]
+    came_from = {}
+    g_score = {start_k: 0.0}
+    wp_by_k = {start_k: start_wp}
+    best_k = start_k
+    best_h = heur(start_wp.transform.location)
+    uid = 0
+
+    for _ in range(max_iters):
+        if not pq:
+            break
+        _f, g, _u, cur_wp, cur_k = heapq.heappop(pq)
+        h_cur = heur(cur_wp.transform.location)
+        if h_cur < best_h:
+            best_h = h_cur
+            best_k = cur_k
+        if h_cur <= 9.0:
+            best_k = cur_k
+            break
+
+        neighbors = []
+        for nwp in cur_wp.next(step):
+            neighbors.append((nwp, step))
+        lw = cur_wp.get_left_lane()
+        if lw is not None and lw.lane_type == carla_mod.LaneType.Driving and lw.lane_id * cur_wp.lane_id > 0:
+            neighbors.append((lw, step * 1.15))
+        rw = cur_wp.get_right_lane()
+        if rw is not None and rw.lane_type == carla_mod.LaneType.Driving and rw.lane_id * cur_wp.lane_id > 0:
+            neighbors.append((rw, step * 1.15))
+
+        for nwp, cost in neighbors:
+            nk = build_waypoint_key(nwp)
+            ng = g + cost
+            if ng < g_score.get(nk, 1e18):
+                g_score[nk] = ng
+                came_from[nk] = cur_k
+                wp_by_k[nk] = nwp
+                uid += 1
+                heapq.heappush(pq, (ng + heur(nwp.transform.location), ng, uid, nwp, nk))
+
+    path = []
+    k = best_k
+    while k in came_from:
+        loc = wp_by_k[k].transform.location
+        path.append((loc.x, loc.y))
+        k = came_from[k]
+    sloc = wp_by_k[start_k].transform.location
+    path.append((sloc.x, sloc.y))
+    path.reverse()
+    return path
+
+
+# ----------------------------------------------------------------------
+# 3. CARLA Live Runner with Exact Sketch HUD (LiDAR | Map | ComVis)
+# ----------------------------------------------------------------------
+def run_carla_session(cfg):
+    import numpy as np
+    import pygame
+    import carla
+
+    pygame.init()
+    W, H = 1280, 720
+    screen = pygame.display.set_mode((W, H))
+    pygame.display.set_caption("MGSC 2026 — CARLA + ROS 2 + MATLAB Autonomous Simulator")
+    font = pygame.font.SysFont("Consolas", 14, bold=True)
+    font_sm = pygame.font.SysFont("Consolas", 11, bold=True)
+    clock = pygame.time.Clock()
+
+    # UDP Telemetry Sender to ROS 2 Broker (:9100) + RX from MATLAB Closed-Loop (:9002)
+    tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    rx.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    rx.bind(("0.0.0.0", int(cfg["rx_port"])))
+    rx.setblocking(False)
+    ros_addr = (cfg["ros_host"], int(cfg["tx_port"]))
+    cmd_buf = collections.deque()
+    last_matlab_rx = 0.0
+
+    # Send initial handshake ping to ROS 2 Broker so MATLAB CONNECTED banner prints!
+    try:
+        tx.sendto(json.dumps({
+            "topic": "/ros2/ping", "ping": True,
+            "source": "CARLA 0.9.15 Live HUD (Town10HD_Opt)"
+        }).encode("utf-8"), ros_addr)
+    except Exception:
+        pass
+
+    # Connect to CARLA Server
+    client = carla.Client("127.0.0.1", 2000)
+    client.set_timeout(30.0)
+    cur_world = client.get_world()
+    cur_name = cur_world.get_map().name.split("/")[-1]
+    world = client.load_world(cfg["town"]) if (cfg["town"] and cfg["town"] != cur_name) else cur_world
+    world.set_weather(getattr(carla.WeatherParameters, cfg["weather"], carla.WeatherParameters.ClearNoon))
+    cmap = world.get_map()
+    bp_lib = world.get_blueprint_library()
+
+    # Clean up any leftover vehicles/walkers/sensors from previous runs (NO ghost pileups!)
+    for old_a in list(world.get_actors().filter("controller.ai.walker")) + \
+                 list(world.get_actors().filter("sensor.*")) + \
+                 list(world.get_actors().filter("walker.pedestrian.*")) + \
+                 list(world.get_actors().filter("vehicle.*")):
+        try:
+            old_a.destroy()
+        except Exception:
+            pass
+    world.wait_for_tick()
+
+    # Spawn Ego Vehicle (Tesla Model 3)
+    ego_bp = bp_lib.filter("vehicle.tesla.model3")[0]
+    spawn_points = cmap.get_spawn_points()
+    ego = None
+    for sp in spawn_points[:25]:
+        ego = world.try_spawn_actor(ego_bp, sp)
+        if ego is not None:
+            break
+    if ego is None:
+        raise RuntimeError("Tidak ada spawn point kosong untuk Ego Vehicle")
+
+    # Preset A -> B Destinations across Town10HD_Opt (press [1]-[4] or [R] to switch!)
+    dest_presets = [
+        ("Downtown Plaza", spawn_points[min(25, len(spawn_points) - 1)].location),
+        ("Harbor Boulevard", spawn_points[min(55, len(spawn_points) - 1)].location),
+        ("City Intersection", spawn_points[min(85, len(spawn_points) - 1)].location),
+        ("Museum Loop", spawn_points[min(115, len(spawn_points) - 1)].location),
+    ]
+    dest_idx = [0]
+
+    # Let CARLA Traffic Manager handle smooth, spaced-out road traffic (no gridlock!)
+    tm = client.get_trafficmanager(8000)
+    tm.set_global_distance_to_leading_vehicle(2.5)
+    tm.global_percentage_speed_difference(-15.0)
+    actors = [ego]
+    for sp in spawn_points[5::8][:12]:
+        vbp = random.choice(bp_lib.filter("vehicle.*"))
+        if vbp.has_attribute("number_of_wheels") and int(vbp.get_attribute("number_of_wheels")) < 4:
+            continue
+        npc = world.try_spawn_actor(vbp, sp)
+        if npc:
+            npc.set_autopilot(True, 8000)
+            tm.vehicle_percentage_speed_difference(npc, random.uniform(-25.0, -5.0))
+            tm.auto_lane_change(npc, True)
+            actors.append(npc)
+
+    # Spawn AI Pedestrians ("orang-orang") along sidewalks
+    walker_bps = bp_lib.filter("walker.pedestrian.*")
+    walker_ctrl_bp = bp_lib.find("controller.ai.walker")
+    walker_actors = []
+    walker_ctrls = []
+    for _ in range(18):
+        loc = world.get_random_location_from_navigation()
+        if loc is None:
+            continue
+        wbp = random.choice(walker_bps)
+        if wbp.has_attribute("is_invincible"):
+            wbp.set_attribute("is_invincible", "false")
+        w = world.try_spawn_actor(wbp, carla.Transform(loc))
+        if w is None:
+            continue
+        wc = world.try_spawn_actor(walker_ctrl_bp, carla.Transform(), w)
+        if wc is None:
+            w.destroy()
+            continue
+        walker_actors.append(w)
+        walker_ctrls.append(wc)
+        actors.extend([w, wc])
+    world.wait_for_tick()
+    for wc in walker_ctrls:
+        try:
+            wc.start()
+            dst = world.get_random_location_from_navigation()
+            if dst:
+                wc.go_to_location(dst)
+            wc.set_max_speed(1.2 + random.random() * 0.8)
+        except Exception:
+            pass
+
+    # Shared sensor buffers
+    latest_main = [None]
+    latest_comvis = [None]
+    latest_lidar = [None]
+    lidar_ring = collections.deque(maxlen=8)  # Stack 8 sweeps = FULL 360° dense rainbow LiDAR!
+
+    def make_cam(w, h, fov, tf):
+        cbp = bp_lib.find("sensor.camera.rgb")
+        cbp.set_attribute("image_size_x", str(w))
+        cbp.set_attribute("image_size_y", str(h))
+        cbp.set_attribute("fov", str(fov))
+        return world.spawn_actor(cbp, tf, attach_to=ego)
+
+    # Pre-sample Town10HD_Opt road network ONCE for crisp GTA-style radar & [M] Full Map!
+    road_pts_world = [(w.transform.location.x, w.transform.location.y) for w in cmap.generate_waypoints(5.0)]
+    if road_pts_world:
+        xs_r = [p[0] for p in road_pts_world]
+        ys_r = [p[1] for p in road_pts_world]
+        r_min_x, r_max_x = min(xs_r) - 15.0, max(xs_r) + 15.0
+        r_min_y, r_max_y = min(ys_r) - 15.0, max(ys_r) + 15.0
+    else:
+        r_min_x, r_max_x, r_min_y, r_max_y = -120.0, 120.0, -120.0, 120.0
+    full_map_open = [False]
+    custom_dest = [None]  # ("Pin Map", carla.Location) when user clicks inside [M] Full Map
+
+    # Switchable FPP (true driver seat behind steering wheel!) / TPP main camera
+    cam_mode = ["TPP"]
+    tf_tpp = carla.Transform(carla.Location(x=-7.0, z=2.9), carla.Rotation(pitch=-12))
+    tf_fpp = carla.Transform(carla.Location(x=0.12, y=-0.36, z=1.22), carla.Rotation(pitch=-4))
+    CV_W, CV_H, CV_FOV = 320, 180, 75
+    cam_main = make_cam(W, H, 90, tf_tpp)
+    cam_comvis = make_cam(CV_W, CV_H, CV_FOV, carla.Transform(carla.Location(x=1.6, z=1.45), carla.Rotation(pitch=-2)))
+
+    # High-Density 3D Multi-Channel LiDAR (Vivid Rainbow Point Cloud)
+    lbp = bp_lib.find("sensor.lidar.ray_cast")
+    lbp.set_attribute("channels", "32")
+    lbp.set_attribute("range", "60")
+    lbp.set_attribute("points_per_second", "140000")
+    lbp.set_attribute("rotation_frequency", "20")
+    lbp.set_attribute("upper_fov", "10.0")
+    lbp.set_attribute("lower_fov", "-28.0")
+    lidar = world.spawn_actor(lbp, carla.Transform(carla.Location(x=0.0, z=2.15)), attach_to=ego)
+    actors.extend([cam_main, cam_comvis, lidar])
+
+    def to_surface(image):
+        arr = np.frombuffer(image.raw_data, dtype=np.uint8).reshape((image.height, image.width, 4))[:, :, :3][:, :, ::-1]
+        return pygame.surfarray.make_surface(arr.swapaxes(0, 1))
+
+    cam_main.listen(lambda img: latest_main.__setitem__(0, to_surface(img)))
+    cam_comvis.listen(lambda img: latest_comvis.__setitem__(0, to_surface(img)))
+
+    def on_lidar(pc):
+        pts = np.frombuffer(pc.raw_data, dtype=np.float32).reshape((-1, 4)).copy()
+        lidar_ring.append(pts)
+        latest_lidar[0] = np.concatenate(list(lidar_ring), axis=0) if lidar_ring else pts
+
+    lidar.listen(on_lidar)
+
+    ctrl = PaperController(mode=cfg["mode"], v_ref=cfg["speed"])
+    lat_s = cfg["latency_ms"] / 1000.0
+    noise_std = cfg["noise_m"]
+    running = True
+    seq = 0
+    trail = collections.deque(maxlen=250)
+
+    # Pre-build crisp LiDAR background with range rings
+    lidar_rect = pygame.Rect(14, 14, 300, 220)
+    lidar_bg = pygame.Surface((lidar_rect.w, lidar_rect.h))
+    lidar_bg.fill((6, 9, 14))
+    lcx, lcy = lidar_rect.w // 2, lidar_rect.h // 2 + 26
+    for rr in (10, 20, 30, 40):
+        pygame.draw.circle(lidar_bg, (28, 38, 52), (lcx, lcy), int(rr * 3.1), 1)
+    pygame.draw.line(lidar_bg, (28, 38, 52), (0, lcy), (lidar_rect.w, lcy), 1)
+    pygame.draw.line(lidar_bg, (28, 38, 52), (lcx, 0), (lcx, lidar_rect.h), 1)
+
+    # Clickable destination menu pills (top-center, right beside LiDAR & Map!)
+    dest_btns = []
+    btn_labels = ["1:Plaza", "2:Harbor", "3:Intersec", "4:Museum", "M:Map"]
+    bx0 = 326
+    for i, bl in enumerate(btn_labels):
+        dest_btns.append((i, bl, pygame.Rect(bx0 + i * 86, 14, 82, 28)))
+
+    fmap_rect = pygame.Rect(240, 70, 800, 560)
+    route_path = []  # [(wx, wy), ...] planned by A* from Ego A -> Destination B
+    route_dirty = [True]
+    route_idx = [0]
+    arrived = [False]
+    last_replan = [0.0]
+
+    def world_to_fmap(wx, wy):
+        u = (wx - r_min_x) / max(1.0, r_max_x - r_min_x)
+        v = (wy - r_min_y) / max(1.0, r_max_y - r_min_y)
+        return int(fmap_rect.x + 28 + u * (fmap_rect.w - 56)), int(fmap_rect.y + 42 + v * (fmap_rect.h - 70))
+
+    def fmap_to_world(mx, my):
+        u = max(0.0, min(1.0, (mx - (fmap_rect.x + 28)) / float(fmap_rect.w - 56)))
+        v = max(0.0, min(1.0, (my - (fmap_rect.y + 42)) / float(fmap_rect.h - 70)))
+        return r_min_x + u * (r_max_x - r_min_x), r_min_y + v * (r_max_y - r_min_y)
+
+    try:
+        while running:
+            now = time.time()
+            for ev in pygame.event.get():
+                if ev.type == pygame.QUIT:
+                    running = False
+                elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
+                    if full_map_open[0] and fmap_rect.collidepoint(ev.pos):
+                        wx_c, wy_c = fmap_to_world(ev.pos[0], ev.pos[1])
+                        snapped = cmap.get_waypoint(carla.Location(x=wx_c, y=wy_c, z=0.5), project_to_road=True, lane_type=carla.LaneType.Driving)
+                        dst_loc = snapped.transform.location if snapped else carla.Location(x=wx_c, y=wy_c, z=0.5)
+                        custom_dest[0] = ("Custom Pin", dst_loc)
+                        route_dirty[0] = True
+                        arrived[0] = False
+                        full_map_open[0] = False
+                    else:
+                        for i, _bl, rect in dest_btns:
+                            if rect.collidepoint(ev.pos):
+                                if i == 4:
+                                    full_map_open[0] = not full_map_open[0]
+                                else:
+                                    custom_dest[0] = None
+                                    dest_idx[0] = i
+                                    route_dirty[0] = True
+                                    arrived[0] = False
+                elif ev.type == pygame.KEYDOWN:
+                    if ev.key == pygame.K_ESCAPE:
+                        if full_map_open[0]:
+                            full_map_open[0] = False
+                        else:
+                            running = False
+                    elif ev.key == pygame.K_m:
+                        full_map_open[0] = not full_map_open[0]
+                    elif ev.key == pygame.K_v:
+                        cam_mode[0] = "FPP" if cam_mode[0] == "TPP" else "TPP"
+                        cam_main.set_transform(tf_fpp if cam_mode[0] == "FPP" else tf_tpp)
+                    elif ev.key in (pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4):
+                        custom_dest[0] = None
+                        dest_idx[0] = ev.key - pygame.K_1
+                        route_dirty[0] = True
+                        arrived[0] = False
+                    elif ev.key == pygame.K_r:
+                        custom_dest[0] = None
+                        dest_idx[0] = (dest_idx[0] + 1) % len(dest_presets)
+                        route_dirty[0] = True
+                        arrived[0] = False
+
+            etf = ego.get_transform()
+            ex, ey, ez = etf.location.x, etf.location.y, etf.location.z
+            yaw_rad = math.radians(etf.rotation.yaw)
+            vel = ego.get_velocity()
+            speed = math.hypot(vel.x, vel.y)
+            c, s = math.cos(-yaw_rad), math.sin(-yaw_rad)
+            trail.append((ex, ey))
+
+            # Active destination & A* road-route planning toward B!
+            dest_name, dest_loc = custom_dest[0] if custom_dest[0] is not None else dest_presets[dest_idx[0]]
+            dest_dist = math.hypot(dest_loc.x - ex, dest_loc.y - ey)
+            if route_dirty[0] or (not arrived[0] and not route_path and now - last_replan[0] > 3.0):
+                route_path[:] = plan_route_waypoints(cmap, carla, etf.location, dest_loc)
+                route_idx[0] = 0
+                route_dirty[0] = False
+                last_replan[0] = now
+
+            if dest_dist < 8.5:
+                arrived[0] = True
+
+            # Advance along planned A* route waypoints so Ego turns toward B at intersections!
+            wp = cmap.get_waypoint(etf.location, project_to_road=True, lane_type=carla.LaneType.Driving)
+            target_pt = None
+            if route_path and not arrived[0]:
+                while route_idx[0] < len(route_path) - 1:
+                    rx_p, ry_p = route_path[route_idx[0]]
+                    if math.hypot(rx_p - ex, ry_p - ey) < 6.0:
+                        route_idx[0] += 1
+                    else:
+                        break
+                # Look ~8-10 m ahead along the route
+                look_i = min(len(route_path) - 1, route_idx[0] + 1)
+                target_pt = route_path[look_i]
+                # Re-plan if Ego drifted > 18 m off the planned route
+                if math.hypot(route_path[route_idx[0]][0] - ex, route_path[route_idx[0]][1] - ey) > 18.0 and (now - last_replan[0] > 3.0):
+                    route_dirty[0] = True
+            elif wp is not None:
+                ahead_wps = wp.next(9.0)
+                if ahead_wps:
+                    tw0 = ahead_wps[0].transform.location
+                    target_pt = (tw0.x, tw0.y)
+
+            heading_err = 0.0
+            cross_track_err = 0.0
+            can_left = False
+            can_right = False
+            if wp is not None:
+                lw = wp.get_left_lane()
+                rw = wp.get_right_lane()
+                can_left = (lw is not None and lw.lane_type == carla.LaneType.Driving and (lw.lane_id * wp.lane_id > 0))
+                can_right = (rw is not None and rw.lane_type == carla.LaneType.Driving and (rw.lane_id * wp.lane_id > 0))
+            if target_pt is not None:
+                dx_w, dy_w = target_pt[0] - ex, target_pt[1] - ey
+                target_yaw = math.atan2(dy_w, dx_w)
+                heading_err = wrap_angle(target_yaw - yaw_rad)
+                rlx = dx_w * c - dy_w * s
+                rly = dx_w * s + dy_w * c
+                cross_track_err = rly if rlx > 0 else 0.0
+
+            # Real LiDAR close-obstacle safety shield (prevents hitting trees, poles, walls!)
+            lidar_front_block = False
+            if latest_lidar[0] is not None and len(latest_lidar[0]) > 0:
+                lp = latest_lidar[0]
+                front_hits = (lp[:, 0] > 1.2) & (lp[:, 0] < 7.5) & (np.abs(lp[:, 1]) < 1.2) & (lp[:, 2] > -1.3) & (lp[:, 2] < 1.0)
+                if int(np.sum(front_hits)) >= 12:
+                    lidar_front_block = True
+
+            # Gather nearby vehicles AND pedestrians
+            obstacles = []
+            pedestrians = []
+            for v in world.get_actors().filter("vehicle.*"):
+                if v.id == ego.id:
+                    continue
+                vl = v.get_location()
+                dx, dy = vl.x - ex, vl.y - ey
+                d = math.hypot(dx, dy)
+                if d <= 52.0:
+                    rx_l = dx * c - dy * s + (random.gauss(0.0, noise_std) if noise_std > 0 else 0.0)
+                    ry_l = dx * s + dy * c + (random.gauss(0.0, noise_std) if noise_std > 0 else 0.0)
+                    obstacles.append({
+                        "id": str(v.id), "kind": "CAR", "wx": vl.x, "wy": vl.y, "wz": vl.z + 0.9,
+                        "rel_x": rx_l, "rel_y": ry_l, "dist": d,
+                    })
+
+            for w in world.get_actors().filter("walker.pedestrian.*"):
+                wl = w.get_location()
+                dx, dy = wl.x - ex, wl.y - ey
+                d = math.hypot(dx, dy)
+                if d <= 45.0:
+                    rx_l = dx * c - dy * s
+                    ry_l = dx * s + dy * c
+                    pedestrians.append({
+                        "id": str(w.id), "kind": "PERSON", "wx": wl.x, "wy": wl.y, "wz": wl.z + 0.9,
+                        "rel_x": rx_l, "rel_y": ry_l, "dist": d,
+                    })
+
+            all_obs = obstacles + pedestrians
+            red_light = ego.is_at_traffic_light() and ego.get_traffic_light_state() == carla.TrafficLightState.Red
+
+            # Compute Paper-Grounded Waypoint Stanley + Safe RL/CBF + LiDAR Shield Control
+            cmd = ctrl.compute(
+                speed, heading_err, cross_track_err, all_obs,
+                red_light=(red_light or arrived[0]),
+                can_overtake_left=can_left,
+                can_overtake_right=can_right,
+                lidar_front_block=lidar_front_block,
+            )
+            if arrived[0]:
+                cmd["state"] = "ARRIVED_B"
+
+            # Destination already computed above; build ComVis detection list for ROS 2 -> MATLAB
+            comvis_boxes = []
+            cam_tf = cam_comvis.get_transform()
+            for o in all_obs:
+                if o["dist"] > 42.0:
+                    continue
+                proj = project_point_to_cam(o["wx"], o["wy"], o["wz"], cam_tf, CV_W, CV_H, CV_FOV)
+                if proj is None:
+                    continue
+                u, v, depth = proj
+                if 4 <= u <= CV_W - 4 and 4 <= v <= CV_H - 4:
+                    comvis_boxes.append({
+                        "kind": o["kind"], "u": round(u, 1), "v": round(v, 1), "dist": round(depth, 1),
+                    })
+            cv_cars = sum(1 for b in comvis_boxes if b["kind"] == "CAR")
+            cv_pers = sum(1 for b in comvis_boxes if b["kind"] == "PERSON")
+
+            # Publish LIVE CARLA + ComVis + Safety + Destination to ROS 2 Broker (:9100) -> MATLAB (:9105)
+            seq += 1
+            if seq % 2 == 0:
+                try:
+                    tx.sendto(json.dumps({
+                        "topic": "/ego/state",
+                        "seq": seq,
+                        "source": "CARLA_LIVE",
+                        "payload": {
+                            "ego": {"x": round(ex, 2), "y": round(ey, 2), "yaw": round(etf.rotation.yaw, 2), "speed": round(speed, 2)},
+                            "heading_err": round(heading_err, 4),
+                            "cross_track_err": round(cross_track_err, 4),
+                            "red_light": bool(red_light),
+                            "destination": {"name": dest_name, "x": round(dest_loc.x, 1), "y": round(dest_loc.y, 1), "dist_m": round(dest_dist, 1)},
+                            "comvis": {"cars": cv_cars, "persons": cv_pers, "red_light": bool(red_light), "detections": comvis_boxes[:12]},
+                            "safety": {
+                                "lidar_front_block": bool(lidar_front_block),
+                                "shield": bool(cmd["shield"]),
+                                "min_ttc": cmd["min_ttc"],
+                                "can_left": bool(can_left),
+                                "can_right": bool(can_right),
+                            },
+                            "obstacles": [{"id": o["id"], "y": round(o["wy"], 2), "rel_x": round(o["rel_x"], 2), "rel_y": round(o["rel_y"], 2), "kind": o["kind"]} for o in all_obs],
+                        },
+                    }).encode("utf-8"), ros_addr)
+                except Exception:
+                    pass
+
+            # Read CLOSED-LOOP control commands coming back from MATLAB -> ROS 2 Broker (:9002)
+            try:
+                while True:
+                    ext = json.loads(rx.recvfrom(4096)[0].decode("utf-8"))
+                    if ext.get("source") == "MATLAB_CLOSED_LOOP":
+                        cmd["steer"] = float(ext.get("steer_cmd", cmd["steer"]))
+                        cmd["throttle"] = float(ext.get("throttle", cmd["throttle"]))
+                        cmd["brake"] = float(ext.get("brake_cmd", cmd["brake"]))
+                        cmd["state"] = str(ext.get("state", cmd["state"]))
+                        cmd["shield"] = bool(ext.get("shield", cmd["shield"]))
+                        cmd["min_ttc"] = float(ext.get("min_ttc", cmd["min_ttc"]))
+                        last_matlab_rx = now
+            except BlockingIOError:
+                pass
+            except Exception:
+                pass
+            matlab_active = (now - last_matlab_rx) < 1.5
+
+            cmd_buf.append((now + lat_s, cmd))
+            if cmd_buf and cmd_buf[0][0] <= now:
+                act = cmd_buf.popleft()[1]
+                ego.apply_control(carla.VehicleControl(
+                    throttle=float(act["throttle"]),
+                    steer=float(act["steer"]),
+                    brake=float(act["brake"]),
+                ))
+
+            # ---------------- RENDER EXACT SKETCH HUD ----------------
+            if latest_main[0] is not None:
+                screen.blit(latest_main[0], (0, 0))
+            else:
+                screen.fill((18, 22, 28))
+
+            # 0) Top-Center Clickable Destination Menu (A -> B)
+            for i, bl, rect in dest_btns:
+                active = (i == dest_idx[0])
+                pygame.draw.rect(screen, (35, 134, 54) if active else (22, 27, 34), rect, border_radius=5)
+                pygame.draw.rect(screen, (63, 185, 80) if active else (88, 166, 255), rect, 2 if active else 1, border_radius=5)
+                screen.blit(font_sm.render(bl, True, (255, 255, 255) if active else (200, 210, 220)), (rect.x + 12, rect.y + 7))
+
+            # 1) Top-Left PiP: [LiDAR] Full 360° Vivid 32-Channel Rainbow Point Cloud
+            lidar_surf = lidar_bg.copy()
+            if latest_lidar[0] is not None and len(latest_lidar[0]) > 0:
+                pts = latest_lidar[0]
+                px = pts[:, 0]
+                py = pts[:, 1]
+                pz = pts[:, 2]
+                # Rotated slight 3D tilt (elevated BEV) so buildings, cars, trees & road pop out!
+                sx = (lcx + py * 3.1).astype(np.int32)
+                sy = (lcy - px * 3.1 - pz * 4.5).astype(np.int32)
+                mask = (sx >= 1) & (sx < lidar_rect.w - 1) & (sy >= 1) & (sy < lidar_rect.h - 1)
+                sx, sy, pz = sx[mask], sy[mask], pz[mask]
+                idx = np.clip(((pz + 2.2) / 5.2 * 255.0).astype(np.int32), 0, 255)
+                # Fast numpy pixel blit (2x2 dots via array slicing!)
+                arr = pygame.surfarray.pixels3d(lidar_surf)
+                lut = np.array(RAINBOW_LUT, dtype=np.uint8)
+                cols = lut[idx]
+                arr[sx, sy] = cols
+                arr[sx + 1, sy] = cols
+                arr[sx, sy + 1] = cols
+                del arr
+            pygame.draw.circle(lidar_surf, (255, 255, 255), (lcx, lcy), 4)
+            screen.blit(lidar_surf, lidar_rect.topleft)
+            pygame.draw.rect(screen, (57, 197, 207), lidar_rect, 2)
+            n_pts = len(latest_lidar[0]) if latest_lidar[0] is not None else 0
+            screen.blit(font_sm.render(f"LiDAR 3D ({n_pts} pts)", True, (57, 197, 207)), (lidar_rect.x + 8, lidar_rect.y + 6))
+
+            # 2) Top-Right Inner PiP: [Map] GTA-Style Circular Radar (roads, N marker, pink route line, cars, people!)
+            map_rad = 88
+            map_rect = pygame.Rect(W - CV_W - 14 - map_rad * 2 - 14, 14, map_rad * 2, map_rad * 2)
+            map_surf = pygame.Surface((map_rad * 2, map_rad * 2), pygame.SRCALPHA)
+            mcx, mcy = map_rad, map_rad
+            pygame.draw.circle(map_surf, (20, 26, 34, 235), (mcx, mcy), map_rad)
+            # Draw CARLA real road network dots rotated to Ego-up!
+            for rwx, rwy in road_pts_world[::2]:
+                dx_r, dy_r = rwx - ex, rwy - ey
+                if abs(dx_r) > 65.0 or abs(dy_r) > 65.0:
+                    continue
+                rx_r = dx_r * c - dy_r * s
+                ry_r = dx_r * s + dy_r * c
+                msx = int(mcx + ry_r * 1.45)
+                msy = int(mcy - rx_r * 1.45)
+                if (msx - mcx) ** 2 + (msy - mcy) ** 2 < (map_rad - 6) ** 2:
+                    pygame.draw.circle(map_surf, (68, 78, 92), (msx, msy), 4)
+            # Draw REAL A* glowing pink route line ahead (GTA VI style!)
+            if route_path:
+                route_pts = []
+                for rpx, rpy in route_path[route_idx[0]:route_idx[0] + 22]:
+                    dx_r, dy_r = rpx - ex, rpy - ey
+                    rx_r = dx_r * c - dy_r * s
+                    ry_r = dx_r * s + dy_r * c
+                    px_r, py_r = int(mcx + ry_r * 1.45), int(mcy - rx_r * 1.45)
+                    if (px_r - mcx) ** 2 + (py_r - mcy) ** 2 < (map_rad - 6) ** 2:
+                        route_pts.append((px_r, py_r))
+                if len(route_pts) >= 2:
+                    pygame.draw.lines(map_surf, (255, 85, 195), False, route_pts, 4)
+            for o in obstacles:
+                msx = int(mcx + o["rel_y"] * 1.45)
+                msy = int(mcy - o["rel_x"] * 1.45)
+                if (msx - mcx) ** 2 + (msy - mcy) ** 2 < (map_rad - 8) ** 2:
+                    pygame.draw.circle(map_surf, (248, 81, 73), (msx, msy), 3)
+            for p in pedestrians:
+                msx = int(mcx + p["rel_y"] * 1.45)
+                msy = int(mcy - p["rel_x"] * 1.45)
+                if (msx - mcx) ** 2 + (msy - mcy) ** 2 < (map_rad - 8) ** 2:
+                    pygame.draw.circle(map_surf, (227, 179, 65), (msx, msy), 2)
+            # Destination B pink pin clamped to radar rim
+            ddx, ddy = dest_loc.x - ex, dest_loc.y - ey
+            drx = ddx * c - ddy * s
+            dry = ddx * s + ddy * c
+            ang = math.atan2(dry, drx)
+            bsx = int(mcx + math.sin(ang) * (map_rad - 10))
+            bsy = int(mcy - math.cos(ang) * (map_rad - 10))
+            pygame.draw.circle(map_surf, (255, 85, 195), (bsx, bsy), 6)
+            pygame.draw.circle(map_surf, (255, 255, 255), (bsx, bsy), 6, 1)
+            # Ego white GTA arrow
+            pygame.draw.polygon(map_surf, (255, 255, 255), [(mcx, mcy - 8), (mcx - 5, mcy + 6), (mcx, mcy + 3), (mcx + 5, mcy + 6)])
+            # Radar ring border + rotating 'N' North badge!
+            pygame.draw.circle(map_surf, (15, 18, 22), (mcx, mcy), map_rad, 4)
+            pygame.draw.circle(map_surf, (63, 185, 80), (mcx, mcy), map_rad - 2, 2)
+            n_ang = -yaw_rad
+            nx = int(mcx + math.sin(n_ang) * (map_rad - 10))
+            ny = int(mcy - math.cos(n_ang) * (map_rad - 10))
+            pygame.draw.circle(map_surf, (0, 0, 0), (nx, ny), 8)
+            screen.blit(map_surf, map_rect.topleft)
+            screen.blit(font_sm.render("N", True, (255, 255, 255)), (map_rect.x + nx - 3, map_rect.y + ny - 6))
+            screen.blit(font_sm.render(f"{dest_name[:9]} {dest_dist:.0f}m [M]", True, (255, 130, 210)), (map_rect.x + 28, map_rect.bottom + 4))
+
+            # 3) Top-Right Outer PiP: [ComVis] Front Camera + Real 3D-Projected Boxes
+            cv_rect = pygame.Rect(W - CV_W - 14, 14, CV_W, CV_H)
+            if latest_comvis[0] is not None:
+                screen.blit(latest_comvis[0], cv_rect.topleft)
+            else:
+                pygame.draw.rect(screen, (15, 20, 26), cv_rect)
+            cam_tf = cam_comvis.get_transform()
+            for o in all_obs:
+                if o["dist"] > 42.0:
+                    continue
+                proj = project_point_to_cam(o["wx"], o["wy"], o["wz"], cam_tf, CV_W, CV_H, CV_FOV)
+                if proj is None:
+                    continue
+                u, v, depth = proj
+                if not (4 <= u <= CV_W - 4 and 4 <= v <= CV_H - 4):
+                    continue
+                if o["kind"] == "CAR":
+                    bw = max(18, min(140, int(460.0 / max(3.5, depth))))
+                    bh = max(14, int(bw * 0.65))
+                    col = (63, 185, 80)
+                    lbl = f"CAR {depth:.0f}m"
+                else:
+                    bw = max(10, min(48, int(140.0 / max(3.5, depth))))
+                    bh = max(18, int(bw * 2.1))
+                    col = (227, 179, 65)
+                    lbl = f"PERSON {depth:.0f}m"
+                bx = int(cv_rect.x + u - bw // 2)
+                by = int(cv_rect.y + v - bh // 2)
+                pygame.draw.rect(screen, col, (bx, by, bw, bh), 2)
+                screen.blit(font_sm.render(lbl, True, col), (bx, max(cv_rect.y + 18, by - 13)))
+            if red_light:
+                pygame.draw.rect(screen, (248, 81, 73), (cv_rect.x + 8, cv_rect.y + 24, 92, 18))
+                screen.blit(font_sm.render("RED LIGHT!", True, (255, 255, 255)), (cv_rect.x + 14, cv_rect.y + 26))
+            pygame.draw.rect(screen, (63, 185, 80), cv_rect, 2)
+            screen.blit(font_sm.render("ComVis CAMERA", True, (63, 185, 80)), (cv_rect.x + 8, cv_rect.y + 6))
+
+            if arrived[0]:
+                arr_surf = pygame.Surface((420, 48), pygame.SRCALPHA)
+                arr_surf.fill((35, 134, 54, 230))
+                screen.blit(arr_surf, ((W - 420) // 2, 58))
+                pygame.draw.rect(screen, (255, 255, 255), ((W - 420) // 2, 58, 420, 48), 2, border_radius=8)
+                screen.blit(font.render(f"TUJUAN B TERCAPAI: {dest_name} (Pilih 1-4 / M)", True, (255, 255, 255)), ((W - 420) // 2 + 18, 74))
+
+            # Bottom Telemetry HUD Bar
+            hud = pygame.Surface((W - 28, 42), pygame.SRCALPHA)
+            hud.fill((13, 17, 23, 215))
+            screen.blit(hud, (14, H - 54))
+            txt = (f"[{cam_mode[0]}-V | M:MAP] {cmd['state']:<12s} | V={speed:4.1f}m/s | "
+                   f"STEER={math.degrees(cmd['steer']):+5.1f}deg | CV={cv_cars}C/{cv_pers}P | "
+                   f"LIDAR={'BLK!' if lidar_front_block else 'OK  '} | {'MATLAB->ROS2' if matlab_active else 'LOCAL'}")
+            screen.blit(font.render(txt, True, (230, 237, 243)), (26, H - 41))
+
+            # Optional FULL-SCREEN GTA INTERACTIVE MAP (Press [M] -> click anywhere to drop pink pin B!)
+            if full_map_open[0]:
+                ov = pygame.Surface((W, H), pygame.SRCALPHA)
+                ov.fill((0, 0, 0, 175))
+                screen.blit(ov, (0, 0))
+                pygame.draw.rect(screen, (18, 24, 32), fmap_rect, border_radius=12)
+                pygame.draw.rect(screen, (255, 85, 195), fmap_rect, 3, border_radius=12)
+                screen.blit(font.render("GTA CITY MAP — KLIK DI JALAN MANA SAJA UNTUK SET TUJUAN (B)  [M / ESC tutup]", True, (255, 160, 225)), (fmap_rect.x + 24, fmap_rect.y + 12))
+                for rwx, rwy in road_pts_world:
+                    fx, fy = world_to_fmap(rwx, rwy)
+                    pygame.draw.circle(screen, (78, 90, 108), (fx, fy), 3)
+                for o in obstacles:
+                    fx, fy = world_to_fmap(o["wx"], o["wy"])
+                    pygame.draw.circle(screen, (248, 81, 73), (fx, fy), 4)
+                for p in pedestrians:
+                    fx, fy = world_to_fmap(p["wx"], p["wy"])
+                    pygame.draw.circle(screen, (227, 179, 65), (fx, fy), 3)
+                ex_f, ey_f = world_to_fmap(ex, ey)
+                dx_f, dy_f = world_to_fmap(dest_loc.x, dest_loc.y)
+                if len(route_path) >= 2:
+                    fpts = [world_to_fmap(rpx, rpy) for rpx, rpy in route_path[route_idx[0]:]]
+                    if len(fpts) >= 2:
+                        pygame.draw.lines(screen, (255, 85, 195), False, fpts, 4)
+                else:
+                    pygame.draw.line(screen, (255, 85, 195), (ex_f, ey_f), (dx_f, dy_f), 3)
+                pygame.draw.circle(screen, (88, 166, 255), (ex_f, ey_f), 8)
+                pygame.draw.circle(screen, (255, 255, 255), (ex_f, ey_f), 8, 2)
+                pygame.draw.circle(screen, (255, 85, 195), (dx_f, dy_f), 9)
+                pygame.draw.circle(screen, (255, 255, 255), (dx_f, dy_f), 9, 2)
+                screen.blit(font_sm.render("EGO (A)", True, (88, 166, 255)), (ex_f + 10, ey_f - 6))
+                screen.blit(font_sm.render(f"TUJUAN (B): {dest_name}", True, (255, 160, 225)), (dx_f + 12, dy_f - 6))
+
+            pygame.display.flip()
+            clock.tick(20)
+    finally:
+        for wc in walker_ctrls:
+            try:
+                wc.stop()
+            except Exception:
+                pass
+        for a in actors:
+            try:
+                a.destroy()
+            except Exception:
+                pass
+        tx.close()
+        rx.close()
+        pygame.quit()
+
+
+# ----------------------------------------------------------------------
+# 4. Starting Menu GUI ("Sambung ROS 2 untuk MATLAB")
+# ----------------------------------------------------------------------
+def launch_menu():
+    root = tk.Tk()
+    root.title("MGSC 2026 — CARLA + ROS 2 + MATLAB Launcher")
+    root.geometry("520x470")
+    root.configure(bg="#0d1117")
+
+    tk.Label(root, text="CARLA + ROS 2 + MATLAB", bg="#0d1117", fg="#58a6ff",
+             font=("Segoe UI", 18, "bold")).pack(pady=(22, 2))
+    tk.Label(root, text="Sambung ROS 2 untuk MATLAB sebelum masuk ke simulasi 3D",
+             bg="#0d1117", fg="#8b949e", font=("Segoe UI", 9)).pack(pady=(0, 14))
+
+    card = tk.Frame(root, bg="#161b22", highlightbackground="#30363d", highlightthickness=1, padx=22, pady=16)
+    card.pack(fill="x", padx=22)
+
+    host_v = tk.StringVar(value="127.0.0.1")
+    tx_v = tk.IntVar(value=9100)
+    rx_v = tk.IntVar(value=9002)
+    town_v = tk.StringVar(value="Town10HD_Opt")
+    w_v = tk.StringVar(value="ClearNoon")
+    mode_v = tk.StringVar(value="rl_shield")
+    spd_v = tk.DoubleVar(value=9.0)
+    lat_v = tk.DoubleVar(value=50.0)
+    ns_v = tk.DoubleVar(value=0.15)
+
+    for r, (lbl, widget) in enumerate((
+        ("ROS 2 Bridge IP", tk.Entry(card, textvariable=host_v, bg="#0d1117", fg="#58a6ff", relief="flat", width=22)),
+        ("State TX Port", tk.Entry(card, textvariable=tx_v, bg="#0d1117", fg="#58a6ff", relief="flat", width=22)),
+        ("Control RX Port", tk.Entry(card, textvariable=rx_v, bg="#0d1117", fg="#58a6ff", relief="flat", width=22)),
+        ("CARLA Map", ttk.Combobox(card, textvariable=town_v, values=TOWNS, width=20, state="readonly")),
+        ("Weather", ttk.Combobox(card, textvariable=w_v, values=WEATHERS, width=20, state="readonly")),
+        ("Control Mode", ttk.Combobox(card, textvariable=mode_v, values=("rl_shield", "fsm_stanley"), width=20, state="readonly")),
+    )):
+        tk.Label(card, text=lbl, bg="#161b22", fg="#c9d1d9", font=("Segoe UI", 9)).grid(row=r, column=0, sticky="w", pady=4, padx=(0, 18))
+        widget.grid(row=r, column=1, sticky="e", pady=4)
+
+    for r, (lbl, var, mn, mx, res) in enumerate((
+        ("Target Speed (m/s)", spd_v, 5.0, 14.0, 0.5),
+        ("ROS 2 Latency (ms)", lat_v, 0.0, 300.0, 10.0),
+        ("LiDAR Noise (m)", ns_v, 0.0, 0.8, 0.05),
+    ), start=6):
+        tk.Label(card, text=lbl, bg="#161b22", fg="#c9d1d9", font=("Segoe UI", 9)).grid(row=r, column=0, sticky="w", pady=3)
+        tk.Scale(card, variable=var, from_=mn, to=mx, resolution=res, orient="horizontal",
+                 length=175, bg="#161b22", fg="#58a6ff", highlightthickness=0, troughcolor="#21262d").grid(row=r, column=1, sticky="e")
+
+    status_lbl = tk.Label(root, text="Status: Klik Sambung ROS 2 atau langsung PLAY", bg="#0d1117", fg="#e3b341", font=("Consolas", 9))
+    status_lbl.pack(pady=(10, 6))
+
+    def test_conn():
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.settimeout(1.2)
+            pkt = json.dumps({"topic": "/ros2/ping", "ping": True, "source": "CARLA Launcher (GUI)"}).encode("utf-8")
+            s.sendto(pkt, (host_v.get().strip(), int(tx_v.get())))
+            raw, _ = s.recvfrom(4096)
+            ack = json.loads(raw.decode("utf-8"))
+            s.close()
+            if ack.get("matlab_connected"):
+                status_lbl.config(text=f"TERHUBUNG! ROS 2 <-> MATLAB R2025b ({host_v.get()}:{tx_v.get()})", fg="#3fb950")
+            else:
+                status_lbl.config(text=f"ROS 2 Broker AKTIF ({host_v.get()}:{tx_v.get()}) | MATLAB belum aktif", fg="#e3b341")
+        except socket.timeout:
+            status_lbl.config(text=f"Timeout: Broker ROS 2 belum merespons di {host_v.get()}:{tx_v.get()}", fg="#ff7b72")
+        except Exception as exc:
+            status_lbl.config(text=f"Gagal: {exc}", fg="#ff7b72")
+
+    def on_play():
+        cfg = {
+            "ros_host": host_v.get().strip(), "tx_port": tx_v.get(), "rx_port": rx_v.get(),
+            "town": town_v.get(), "weather": w_v.get(), "mode": mode_v.get(),
+            "speed": spd_v.get(), "latency_ms": lat_v.get(), "noise_m": ns_v.get(),
+        }
+        root.destroy()
+        run_carla_session(cfg)
+
+    bf = tk.Frame(root, bg="#0d1117")
+    bf.pack(fill="x", padx=22, pady=4)
+    tk.Button(bf, text="SAMBUNG ROS 2", command=test_conn, bg="#1f6feb", fg="white",
+              font=("Segoe UI", 10, "bold"), relief="flat", height=2, width=18, cursor="hand2").pack(side="left", padx=(0, 8))
+    tk.Button(bf, text="PLAY CARLA SIMULATOR", command=on_play, bg="#238636", fg="white",
+              font=("Segoe UI", 10, "bold"), relief="flat", height=2, cursor="hand2").pack(side="right", expand=True, fill="x")
+
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--autostart", action="store_true", help="Langsung masuk HUD CARLA tanpa menu")
+    ap.add_argument("--town", default="Town10HD_Opt")
+    ap.add_argument("--weather", default="ClearNoon")
+    ap.add_argument("--mode", default="rl_shield")
+    ap.add_argument("--speed", type=float, default=9.0)
+    ap.add_argument("--latency-ms", type=float, default=50.0)
+    ap.add_argument("--noise-m", type=float, default=0.15)
+    args, _ = ap.parse_known_args()
+    if args.autostart:
+        run_carla_session({
+            "ros_host": "127.0.0.1", "tx_port": 9100, "rx_port": 9002,
+            "town": args.town, "weather": args.weather, "mode": args.mode,
+            "speed": args.speed, "latency_ms": args.latency_ms, "noise_m": args.noise_m,
+        })
+    else:
+        launch_menu()

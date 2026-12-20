@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+env/
+
+# MATLAB / Simulink cache
+slprj/
+*.slxc
+*.asv
+*.m~
+*.autosave
+
+# Build & logs
+dist/
+build/
+*.log
+*.tmp
+
+# OS junk
+.DS_Store
+Thumbs.db

@@ -1,0 +1,5 @@
+# Python 3.7 environment dependencies for CARLA 0.9.15 client (Windows)
+# Install CARLA wheel from your local extraction first:
+#   pip install "G:\CARLA_0.9.15\WindowsNoEditor\PythonAPI\carla\dist\carla-0.9.15-cp37-cp37m-win_amd64.whl"
+numpy==1.21.6
+pygame==2.6.1
