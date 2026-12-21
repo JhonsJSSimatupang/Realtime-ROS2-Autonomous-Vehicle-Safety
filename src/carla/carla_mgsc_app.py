@@ -878,17 +878,18 @@ def run_carla_session(cfg):
             else:
                 red_since[0] = None
 
-            # Smart AI Curbside Auto-Park: check right curb pocket is FREE before pulling over!
+            # Smart AI Curbside Auto-Park: tuck cleanly along the inner right edge of the lane (parallel to curb!)
             curb_pocket_blocked = any(
-                -1.0 <= o["rel_x"] <= 14.0 and 0.9 <= o["rel_y"] <= 4.2 for o in all_obs
+                -1.0 <= o["rel_x"] <= 12.0 and 0.85 <= o["rel_y"] <= 3.8 for o in all_obs
             )
-            parking_curb = (not arrived[0]) and (not reverse_mode[0]) and (5.0 <= dest_dist < 16.0) and (not red_light)
-            if parking_curb and not curb_pocket_blocked:
-                # Smoothly tuck toward right curb while staying parallel to road
-                cross_track_err += 1.25
+            parking_curb = (not arrived[0]) and (not reverse_mode[0]) and (4.5 <= dest_dist < 18.0) and (not red_light)
+            if parking_curb and not curb_pocket_blocked and wp is not None:
+                # Stay cleanly inside the lane beside the right white edge line (never climb curb!)
+                curb_tuck = max(0.55, min(0.95, wp.lane_width * 0.5 - 1.0))
+                cross_track_err += curb_tuck
             elif parking_curb and curb_pocket_blocked:
-                # Spot occupied (e.g. parked car ahead) -> keep straight & aligned with lane!
-                cross_track_err = cross_track_err * 0.8
+                # Curb occupied by parked car -> hold straight & aligned parallel with lane!
+                cross_track_err = cross_track_err * 0.5
 
             # Compute Paper-Grounded Waypoint Stanley + Safe RL/CBF + Predictive Causal AI Safety Shield (PC-Shield)
             cmd = ctrl.compute(
@@ -912,10 +913,10 @@ def run_carla_session(cfg):
                     latency_ms=cfg["latency_ms"],
                 )
             if arrived[0]:
-                cmd["state"] = "PARKED_CURB"
+                cmd["state"] = "PARK_HOLD" if curb_pocket_blocked else "PARKED_CURB"
                 cmd["steer"] = 0.0  # Straighten wheels neatly when parked!
                 cmd["ai_risk"] = 0.0
-                cmd["ai_cause"] = "PARKED_AT_CURB_B"
+                cmd["ai_cause"] = "CURB_OCCUPIED" if curb_pocket_blocked else "PARKED_AT_CURB_B"
                 cmd["ai_maneuver"] = "PARK"
                 cmd["ai_d_safe"] = round(d_safe_m, 2)
                 if not arrived_played[0]:
