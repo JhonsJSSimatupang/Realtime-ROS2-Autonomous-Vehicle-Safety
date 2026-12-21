@@ -236,13 +236,16 @@ def plan_route_waypoints(cmap, carla_mod, start_loc, dest_loc, step=5.0, max_ite
 
         neighbors = []
         for nwp in cur_wp.next(step):
-            neighbors.append((nwp, step))
+            # Mildly prefer right/outer lanes away from double-yellow centerline
+            lmk = getattr(nwp, "left_lane_marking", None)
+            mk_pen = 1.5 if (lmk is not None and str(lmk.type) in ("SolidSolid", "Solid")) else 0.0
+            neighbors.append((nwp, step + mk_pen))
         lw = cur_wp.get_left_lane()
         if lw is not None and lw.lane_type == carla_mod.LaneType.Driving and lw.lane_id * cur_wp.lane_id > 0:
-            neighbors.append((lw, step * 3.0))
+            neighbors.append((lw, step * 3.5))
         rw = cur_wp.get_right_lane()
         if rw is not None and rw.lane_type == carla_mod.LaneType.Driving and rw.lane_id * cur_wp.lane_id > 0:
-            neighbors.append((rw, step * 3.0))
+            neighbors.append((rw, step * 2.5))
 
         for nwp, cost in neighbors:
             nk = build_waypoint_key(nwp)
@@ -342,7 +345,8 @@ def run_carla_session(cfg):
         ego_bp.set_attribute("role_name", "hero")
     spawn_points = cmap.get_spawn_points()
     ego = None
-    for sp in spawn_points[:25]:
+    # Prefer outer right-hand lane spawn points (e.g. spawn_points[1], lane=-2) away from double-yellow line!
+    for sp in list(spawn_points[1:25]) + list(spawn_points[:1]):
         ego = world.try_spawn_actor(ego_bp, sp)
         if ego is not None:
             break
@@ -662,8 +666,8 @@ def run_carla_session(cfg):
                 # Look ~8-10 m ahead along the route
                 look_i = min(len(route_path) - 1, route_idx[0] + 1)
                 target_pt = route_path[look_i]
-                # Re-plan if Ego drifted > 18 m off the planned route
-                if math.hypot(route_path[route_idx[0]][0] - ex, route_path[route_idx[0]][1] - ey) > 18.0 and (now - last_replan[0] > 3.0):
+                # Re-plan if Ego drifted > 14 m off the planned route
+                if math.hypot(route_path[route_idx[0]][0] - ex, route_path[route_idx[0]][1] - ey) > 14.0 and (now - last_replan[0] > 2.5):
                     route_dirty[0] = True
             elif wp is not None:
                 ahead_wps = wp.next(9.0)
@@ -678,21 +682,29 @@ def run_carla_session(cfg):
             if wp is not None:
                 lw = wp.get_left_lane()
                 rw = wp.get_right_lane()
-                can_left = (lw is not None and lw.lane_type == carla.LaneType.Driving and (lw.lane_id * wp.lane_id > 0))
-                can_right = (rw is not None and rw.lane_type == carla.LaneType.Driving and (rw.lane_id * wp.lane_id > 0))
+                lmk_type = str(wp.left_lane_marking.type) if wp.left_lane_marking else ""
+                rmk_type = str(wp.right_lane_marking.type) if wp.right_lane_marking else ""
+                # NEVER allow left lane change across Solid / SolidSolid (double-yellow) line!
+                can_left = (lw is not None and lw.lane_type == carla.LaneType.Driving
+                            and (lw.lane_id * wp.lane_id > 0)
+                            and lmk_type not in ("Solid", "SolidSolid"))
+                can_right = (rw is not None and rw.lane_type == carla.LaneType.Driving
+                             and (rw.lane_id * wp.lane_id > 0)
+                             and rmk_type not in ("Solid", "SolidSolid"))
             if target_pt is not None:
                 dx_w, dy_w = target_pt[0] - ex, target_pt[1] - ey
                 target_yaw = math.atan2(dy_w, dx_w)
                 heading_err = wrap_angle(target_yaw - yaw_rad)
-                # Compute TRUE signed lateral distance from current lane centerline using dot(delta, ego_right)
-                if wp is not None:
+                # Compute TRUE signed lateral error relative to the planned A* route point (and clamp away from yellow line!)
+                rv = etf.get_right_vector()
+                if wp is not None and abs(wrap_angle(math.radians(wp.transform.rotation.yaw) - yaw_rad)) < 1.2:
                     wl = wp.transform.location
-                    rv = etf.get_right_vector()
                     cross_track_err = (wl.x - ex) * rv.x + (wl.y - ey) * rv.y
+                    # Anti-double-yellow bias: keep car safely centered/right of any Solid/SolidSolid left marking
+                    if str(wp.left_lane_marking.type) in ("Solid", "SolidSolid"):
+                        cross_track_err += 0.38
                 else:
-                    rlx = dx_w * c - dy_w * s
-                    rly = dx_w * s + dy_w * c
-                    cross_track_err = rly if rlx > 0 else 0.0
+                    cross_track_err = dx_w * rv.x + dy_w * rv.y
 
             # Mandatory Direction-of-Travel Safety Envelope (swept curved path + stopping distance!)
             d_safe_m = max(5.5, 2.5 + speed * 0.8 + (speed * speed) / (2.0 * 6.5))
