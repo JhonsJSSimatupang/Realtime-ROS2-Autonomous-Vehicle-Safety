@@ -602,6 +602,7 @@ def run_carla_session(cfg):
     rec_path = cfg.get("record_mp4") or ""
     rec_dur = float(cfg.get("duration_sec") or 0.0)
     tour_mode = bool(cfg.get("tour"))
+    demo_reverse = bool(cfg.get("demo_reverse"))
     t_session_start = time.time()
     ffmpeg_bin = r"C:\msys64\ucrt64\bin\ffmpeg.exe"
     if rec_path:
@@ -634,6 +635,24 @@ def run_carla_session(cfg):
             if rec_dur > 0 and elapsed_s >= rec_dur:
                 running = False
                 break
+            # Dedicated 45s showcase: TPP forward -> FPP Dual LCD -> TPP Reverse -> FPP Reverse!
+            if demo_reverse:
+                if elapsed_s < 14.0:
+                    reverse_mode[0] = False
+                    if cam_mode[0] != "TPP":
+                        cam_mode[0] = "TPP"; cam_main.set_transform(tf_tpp)
+                elif elapsed_s < 24.0:
+                    reverse_mode[0] = False
+                    if cam_mode[0] != "FPP":
+                        cam_mode[0] = "FPP"; cam_main.set_transform(tf_fpp)
+                elif elapsed_s < 37.0:
+                    reverse_mode[0] = True
+                    if cam_mode[0] != "TPP":
+                        cam_mode[0] = "TPP"; cam_main.set_transform(tf_tpp)
+                else:
+                    reverse_mode[0] = True
+                    if cam_mode[0] != "FPP":
+                        cam_mode[0] = "FPP"; cam_main.set_transform(tf_fpp)
             # Optional scripted 5-min demo tour (only when recording MP4 & user has not overridden map manually!)
             if tour_mode and not user_map_override[0]:
                 if elapsed_s < 8.0:
@@ -1673,6 +1692,7 @@ if __name__ == "__main__":
     ap.add_argument("--record-mp4", default="", help="Path output MP4 untuk rekam live otomatis")
     ap.add_argument("--duration-sec", type=float, default=0.0, help="Durasi otomatis (mis. 300 = 5 menit)")
     ap.add_argument("--tour", action="store_true", help="Otomatis demo Map [M], rute A->B, dan TPP/FPP")
+    ap.add_argument("--demo-reverse", action="store_true", help="Demo otomatis maju (TPP/FPP) + mundur [B] dengan kamera belakang")
     args, _ = ap.parse_known_args()
     if args.autostart:
         run_carla_session({
@@ -1681,6 +1701,7 @@ if __name__ == "__main__":
             "vehicle": args.vehicle, "color": args.color,
             "speed": args.speed, "latency_ms": args.latency_ms, "noise_m": args.noise_m,
             "record_mp4": args.record_mp4, "duration_sec": args.duration_sec, "tour": args.tour,
+            "demo_reverse": args.demo_reverse,
         })
     else:
         launch_menu()
