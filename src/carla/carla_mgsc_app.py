@@ -813,6 +813,8 @@ def run_carla_session(cfg):
             curv_arc = math.tan(max(-0.45, min(0.45, last_steer_applied[0]))) / 2.85
             lidar_front_block = False
             lidar_arc_hits = 0
+            lidar_rear_block = False
+            lidar_rear_dist_m = 99.0
             if latest_lidar[0] is not None and len(latest_lidar[0]) > 0:
                 lp = latest_lidar[0]
                 in_x = (lp[:, 0] > 1.2) & (lp[:, 0] < d_safe_m)
@@ -821,6 +823,13 @@ def run_carla_session(cfg):
                 lidar_arc_hits = int(np.sum(front_hits))
                 if lidar_arc_hits >= 12:
                     lidar_front_block = True
+                # Real 3D Rear LiDAR check (catches static props: trash cans, bollards, curbs, walls!)
+                rear_hits = (lp[:, 0] < -1.8) & (lp[:, 0] > -6.5) & (np.abs(lp[:, 1]) < 1.25) & (lp[:, 2] > -1.35) & (lp[:, 2] < 1.1)
+                n_rear = int(np.sum(rear_hits))
+                if n_rear >= 6:
+                    lidar_rear_dist_m = float(np.min(np.abs(lp[rear_hits, 0])))
+                    if lidar_rear_dist_m < 4.0:
+                        lidar_rear_block = True
 
             # Gather nearby vehicles AND pedestrians
             obstacles = []
@@ -921,17 +930,20 @@ def run_carla_session(cfg):
                     cmd["state"] = "WAIT_SLOT" if curb_pocket_blocked else "PARKING_CURB"
                     cmd["throttle"] = min(cmd["throttle"], 0.22)
             if reverse_mode[0]:
-                # Smart AI Reverse: safely back up using Rear ComVis & halt automatically at < 3.5 m!
-                r_blk = any(math.hypot(o["rel_x"], o["rel_y"]) < 3.5 for o in all_obs if o["rel_x"] < -0.5 and abs(o["rel_y"]) < 3.2)
+                # Smart AI Reverse: safely back up using Rear ComVis + 3D LiDAR (catches static props & walls!)
+                r_obj_blk = any(math.hypot(o["rel_x"], o["rel_y"]) < 3.5 for o in all_obs if o["rel_x"] < -0.5 and abs(o["rel_y"]) < 3.2)
+                r_blk = r_obj_blk or lidar_rear_block
                 cmd["state"] = "REV_STOP!" if r_blk else "REVERSE_AI"
                 cmd["throttle"] = 0.0 if r_blk else (0.28 if speed < 3.0 else 0.0)
                 cmd["brake"] = 0.9 if r_blk else 0.0
                 cmd["steer"] = max(-0.22, min(0.22, cmd["steer"] * -0.5))
-                cmd["ai_cause"] = "REAR_OBJ_STOP" if r_blk else "REVERSE_CAM_ON"
+                cmd["ai_cause"] = "REAR_LIDAR_STOP" if lidar_rear_block else ("REAR_OBJ_STOP" if r_obj_blk else "REVERSE_CAM_ON")
             last_steer_applied[0] = float(cmd["steer"])
 
-            # Compute nearest Rear / Front / Side proximity distances for 3D parking-sensor radar!
+            # Compute nearest Rear / Front / Side proximity distances (fuses actors + 3D Rear LiDAR!)
             rear_cands = [math.hypot(o["rel_x"], o["rel_y"]) for o in all_obs if o["rel_x"] < -1.0 and abs(o["rel_y"]) < 3.6]
+            if lidar_rear_dist_m < 50.0:
+                rear_cands.append(lidar_rear_dist_m)
             front_cands = [math.hypot(o["rel_x"], o["rel_y"]) for o in all_obs if o["rel_x"] > 1.0 and abs(o["rel_y"]) < 3.2]
             rear_dist_m = min(rear_cands) if rear_cands else 99.0
             front_dist_m = min(front_cands) if front_cands else 99.0
@@ -1328,11 +1340,11 @@ def run_carla_session(cfg):
             screen.blit(font_sm.render(r_lbl, True, r_bdr), (rr_rect.x + 6, rr_rect.y + 5))
 
             if arrived[0]:
-                arr_surf = pygame.Surface((420, 48), pygame.SRCALPHA)
+                arr_surf = pygame.Surface((420, 42), pygame.SRCALPHA)
                 arr_surf.fill((35, 134, 54, 230))
-                screen.blit(arr_surf, ((W - 420) // 2, 58))
-                pygame.draw.rect(screen, (255, 255, 255), ((W - 420) // 2, 58, 420, 48), 2, border_radius=8)
-                screen.blit(font.render(f"TUJUAN B TERCAPAI: {dest_name} (Pilih 1-4 / M)", True, (255, 255, 255)), ((W - 420) // 2 + 18, 74))
+                screen.blit(arr_surf, ((W - 420) // 2 - 60, 134))
+                pygame.draw.rect(screen, (255, 255, 255), ((W - 420) // 2 - 60, 134, 420, 42), 2, border_radius=8)
+                screen.blit(font.render(f"TUJUAN B TERCAPAI: {dest_name} (1-4 / M)", True, (255, 255, 255)), ((W - 420) // 2 - 42, 147))
 
             # Clean Dual Automotive LCD Cockpit in FPP mode: [Cluster + Fuel]   [Infotainment + PC-AI]
             if cam_mode[0] == "FPP" and not full_map_open[0]:
