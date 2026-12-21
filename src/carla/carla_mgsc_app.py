@@ -428,13 +428,13 @@ def run_carla_session(cfg):
         cbp.set_attribute("enable_postprocess_effects", "true")
         cbp.set_attribute("gamma", "2.2")
         if cbp.has_attribute("bloom_intensity"):
-            cbp.set_attribute("bloom_intensity", "0.35")
+            cbp.set_attribute("bloom_intensity", "0.0")
         if cbp.has_attribute("lens_flare_intensity"):
-            cbp.set_attribute("lens_flare_intensity", "0.08")
+            cbp.set_attribute("lens_flare_intensity", "0.0")
         if cbp.has_attribute("fstop"):
             cbp.set_attribute("fstop", "2.8")
         if cbp.has_attribute("exposure_compensation"):
-            cbp.set_attribute("exposure_compensation", "0.15")
+            cbp.set_attribute("exposure_compensation", "0.0")
         return world.spawn_actor(cbp, tf, attach_to=ego)
 
     # Pre-sample Town10HD_Opt road network using every waypoint step so Google-Maps roads have zero gaps!
@@ -526,6 +526,11 @@ def run_carla_session(cfg):
     last_steer_applied = [0.0]
     stuck_since = [None]
     red_since = [None]
+    # Real-time fuel tank & predictive range state (press [F] to refuel!)
+    FUEL_CAP_L = 55.0
+    fuel_l = [42.5]
+    fuel_rate_ema = [7.4]  # smoothed L/100km
+    last_loop_t = [time.time()]
 
     # Optional automatic MP4 recorder (uses ffmpeg stdin pipe)
     rec_proc = None
@@ -651,6 +656,8 @@ def run_carla_session(cfg):
                         dest_idx[0] = (dest_idx[0] + 1) % len(dest_presets)
                         route_dirty[0] = True
                         arrived[0] = False
+                    elif ev.key == pygame.K_f:
+                        fuel_l[0] = FUEL_CAP_L  # Instant refuel!
 
             etf = ego.get_transform()
             ex, ey, ez = etf.location.x, etf.location.y, etf.location.z
@@ -848,75 +855,18 @@ def run_carla_session(cfg):
             cv_pers = sum(1 for b in comvis_boxes if b["kind"] == "PERSON")
 
             # Publish LIVE CARLA + ComVis + Safety + Destination to ROS 2 Broker (:9100) -> MATLAB (:9105)
+            # Update realistic fuel consumption & predictive range (L/100km & km remaining)
+            dt_loop = max(0.01, min(0.2, now - last_loop_t[0]))
+            last_loop_t[0] = now
+            thr_cur = float(cmd.get("throttle", 0.0))
+            burn_l_per_s = 0.00028 + thr_cur * 0.0028 + (speed * speed) * 0.000012
+            fuel_l[0] = max(0.0, fuel_l[0] - burn_l_per_s * dt_loop)
+            inst_l_100 = (burn_l_per_s / max(0.8, speed)) * 100000.0
+            fuel_rate_ema[0] = 0.96 * fuel_rate_ema[0] + 0.04 * max(4.2, min(18.5, inst_l_100))
+            fuel_pct = (fuel_l[0] / FUEL_CAP_L) * 100.0
+            est_range_km = (fuel_l[0] / max(3.5, fuel_rate_ema[0])) * 100.0
             seq += 1
             if seq % 2 == 0:
-                # --- 3D HOLOGRAPHIC AR AI SAFETY VISUALIZATION DIRECTLY INSIDE UE4 / CARLA ---
-                try:
-                    ai_r_dbg = float(cmd.get("ai_risk", 0.0))
-                    if ai_r_dbg >= 70.0 or lidar_front_block or wrong_way:
-                        c_main = carla.Color(248, 60, 60)
-                    elif ai_r_dbg >= 35.0:
-                        c_main = carla.Color(255, 190, 40)
-                    else:
-                        c_main = carla.Color(40, 235, 120)
-                    fv_w = etf.get_forward_vector()
-                    rv_w = etf.get_right_vector()
-                    d_end = max(6.0, min(28.0, float(cmd.get("ai_d_safe", d_safe_m))))
-                    z_road = ez + 0.18
-                    prev_l = prev_r = None
-                    lt_dbg = 0.16
-                    for step_x in range(2, int(d_end) + 1, 2):
-                        yc_d = 0.5 * curv_arc * (step_x ** 2)
-                        cx_w = ex + fv_w.x * step_x + rv_w.x * yc_d
-                        cy_w = ey + fv_w.y * step_x + rv_w.y * yc_d
-                        pl = carla.Location(x=cx_w - rv_w.x * 1.15, y=cy_w - rv_w.y * 1.15, z=z_road)
-                        pr = carla.Location(x=cx_w + rv_w.x * 1.15, y=cy_w + rv_w.y * 1.15, z=z_road)
-                        if prev_l is not None:
-                            world.debug.draw_line(prev_l, pl, thickness=0.07, color=c_main, life_time=lt_dbg)
-                            world.debug.draw_line(prev_r, pr, thickness=0.07, color=c_main, life_time=lt_dbg)
-                        prev_l, prev_r = pl, pr
-                    # Dynamic Stopping-Distance Gate Bar at d_safe_m ahead
-                    if prev_l is not None:
-                        world.debug.draw_line(prev_l, prev_r, thickness=0.14, color=c_main, life_time=lt_dbg)
-                        world.debug.draw_string(
-                            carla.Location(x=(prev_l.x + prev_r.x) * 0.5, y=(prev_l.y + prev_r.y) * 0.5, z=z_road + 0.6),
-                            f"d_safe {d_end:.1f}m | RISK {ai_r_dbg:.0f}", color=c_main, life_time=lt_dbg
-                        )
-                    # Counterfactual Ghost Evasion Arc (cyan) when EVADE_RIGHT is legal & risk elevated
-                    if can_right and not right_solid and ai_r_dbg >= 35.0:
-                        c_ghost = carla.Color(40, 210, 255)
-                        curv_g = math.tan(min(0.36, last_steer_applied[0] + 0.16)) / 2.85
-                        pg_prev = None
-                        for step_x in range(2, 16, 2):
-                            yg = 0.5 * curv_g * (step_x ** 2)
-                            pg = carla.Location(x=ex + fv_w.x * step_x + rv_w.x * yg,
-                                                y=ey + fv_w.y * step_x + rv_w.y * yg, z=z_road + 0.08)
-                            if pg_prev is not None:
-                                world.debug.draw_line(pg_prev, pg, thickness=0.08, color=c_ghost, life_time=lt_dbg)
-                            pg_prev = pg
-                    # 3D Pedestrian Behavioral Uncertainty Cones (amber rings on ground)
-                    c_ped = carla.Color(255, 185, 30)
-                    for p_o in pedestrians[:8]:
-                        if p_o["dist"] <= 28.0:
-                            r_cone = 1.45
-                            pts_c = [
-                                carla.Location(x=p_o["wx"] + math.cos(a) * r_cone, y=p_o["wy"] + math.sin(a) * r_cone, z=p_o["wz"] - 0.75)
-                                for a in (0.0, 0.785, 1.571, 2.356, 3.142, 3.927, 4.712, 5.498, 6.283)
-                            ]
-                            for k_c in range(8):
-                                world.debug.draw_line(pts_c[k_c], pts_c[k_c + 1], thickness=0.07, color=c_ped, life_time=lt_dbg)
-                            world.debug.draw_string(carla.Location(x=p_o["wx"], y=p_o["wy"], z=p_o["wz"] + 0.9),
-                                                    f"PED CONE {p_o['dist']:.0f}m", color=c_ped, life_time=lt_dbg)
-                    # 3D Risk Bounding Box around closest nearby vehicle (< 28m)
-                    near_cars = sorted([o for o in obstacles if o["dist"] <= 28.0 and o["rel_x"] > 0.5], key=lambda x: x["dist"])
-                    for co in near_cars[:2]:
-                        cb = carla.Color(255, 75, 75) if co["dist"] < d_end else carla.Color(60, 220, 130)
-                        world.debug.draw_box(
-                            carla.BoundingBox(carla.Location(x=co["wx"], y=co["wy"], z=co["wz"]), carla.Vector3D(2.3, 1.05, 0.85)),
-                            carla.Rotation(yaw=etf.rotation.yaw), thickness=0.08, color=cb, life_time=lt_dbg
-                        )
-                except Exception:
-                    pass
                 try:
                     tx.sendto(json.dumps({
                         "topic": "/ego/state",
@@ -982,6 +932,69 @@ def run_carla_session(cfg):
                 screen.blit(latest_main[0], (0, 0))
             else:
                 screen.fill((18, 22, 28))
+
+            # --- GLARE-FREE PROJECTED 3D AR AI SAFETY OVERLAY (zero UE4 bloom glare!) ---
+            if not full_map_open[0]:
+                try:
+                    m_cam_tf = cam_main.get_transform()
+                    ai_r_ar = float(cmd.get("ai_risk", 0.0))
+                    if ai_r_ar >= 70.0 or lidar_front_block or wrong_way:
+                        ar_rgb = (248, 81, 73)
+                    elif ai_r_ar >= 35.0:
+                        ar_rgb = (255, 190, 40)
+                    else:
+                        ar_rgb = (46, 213, 115)
+                    fv_w = etf.get_forward_vector()
+                    rv_w = etf.get_right_vector()
+                    d_end_ar = max(6.0, min(26.0, float(cmd.get("ai_d_safe", d_safe_m))))
+                    z_rd = ez + 0.12
+                    l_2d, r_2d = [], []
+                    for step_x in range(3, int(d_end_ar) + 1, 2):
+                        yc_a = 0.5 * curv_arc * (step_x ** 2)
+                        cx_w = ex + fv_w.x * step_x + rv_w.x * yc_a
+                        cy_w = ey + fv_w.y * step_x + rv_w.y * yc_a
+                        pl = project_point_to_cam(cx_w - rv_w.x * 1.15, cy_w - rv_w.y * 1.15, z_rd, m_cam_tf, W, H, 96)
+                        pr = project_point_to_cam(cx_w + rv_w.x * 1.15, cy_w + rv_w.y * 1.15, z_rd, m_cam_tf, W, H, 96)
+                        if pl is not None and pr is not None:
+                            l_2d.append((int(pl[0]), int(pl[1])))
+                            r_2d.append((int(pr[0]), int(pr[1])))
+                    if len(l_2d) >= 2:
+                        ar_surf = pygame.Surface((W, H), pygame.SRCALPHA)
+                        poly = l_2d + list(reversed(r_2d))
+                        pygame.draw.polygon(ar_surf, (ar_rgb[0], ar_rgb[1], ar_rgb[2], 38), poly)
+                        pygame.draw.lines(ar_surf, (ar_rgb[0], ar_rgb[1], ar_rgb[2], 210), False, l_2d, 2)
+                        pygame.draw.lines(ar_surf, (ar_rgb[0], ar_rgb[1], ar_rgb[2], 210), False, r_2d, 2)
+                        pygame.draw.line(ar_surf, (ar_rgb[0], ar_rgb[1], ar_rgb[2], 240), l_2d[-1], r_2d[-1], 3)
+                        screen.blit(ar_surf, (0, 0))
+                        gx_t = (l_2d[-1][0] + r_2d[-1][0]) // 2 - 62
+                        gy_t = max(56, min(H - 220, l_2d[-1][1] - 20))
+                        screen.blit(font_sm.render(f"d_safe {d_end_ar:.1f}m | RISK {ai_r_ar:.0f}", True, ar_rgb), (gx_t, gy_t))
+                    # Ghost counterfactual evasion arc (crisp cyan line)
+                    if can_right and not right_solid and ai_r_ar >= 35.0:
+                        curv_g = math.tan(min(0.36, last_steer_applied[0] + 0.16)) / 2.85
+                        g_pts = []
+                        for step_x in range(3, 16, 2):
+                            yg = 0.5 * curv_g * (step_x ** 2)
+                            pg = project_point_to_cam(ex + fv_w.x * step_x + rv_w.x * yg,
+                                                      ey + fv_w.y * step_x + rv_w.y * yg, z_rd, m_cam_tf, W, H, 96)
+                            if pg is not None:
+                                g_pts.append((int(pg[0]), int(pg[1])))
+                        if len(g_pts) >= 2:
+                            pygame.draw.lines(screen, (56, 189, 248), False, g_pts, 3)
+                    # Crisp pedestrian uncertainty ground rings
+                    for p_o in pedestrians[:6]:
+                        if p_o["dist"] <= 28.0:
+                            ring_2d = []
+                            for a_r in (0.0, 0.785, 1.571, 2.356, 3.142, 3.927, 4.712, 5.498, 6.283):
+                                pr_p = project_point_to_cam(p_o["wx"] + math.cos(a_r) * 1.25,
+                                                            p_o["wy"] + math.sin(a_r) * 1.25,
+                                                            p_o["wz"] - 0.85, m_cam_tf, W, H, 96)
+                                if pr_p is not None:
+                                    ring_2d.append((int(pr_p[0]), int(pr_p[1])))
+                            if len(ring_2d) >= 4:
+                                pygame.draw.lines(screen, (251, 191, 36), False, ring_2d, 2)
+                except Exception:
+                    pass
 
             # 0) Top-Center Clickable Destination Menu (A -> B)
             for i, bl, rect in dest_btns:
@@ -1143,24 +1156,29 @@ def run_carla_session(cfg):
                 pygame.draw.rect(screen, (255, 255, 255), ((W - 420) // 2, 58, 420, 48), 2, border_radius=8)
                 screen.blit(font.render(f"TUJUAN B TERCAPAI: {dest_name} (Pilih 1-4 / M)", True, (255, 255, 255)), ((W - 420) // 2 + 18, 74))
 
-            # Dual Automotive LCD Screens in FPP mode (Digital Cluster + Center Infotainment LCD)
+            # Triple Automotive LCD Cockpit in FPP mode: [Cluster + Fuel] | [3D Mini-World] | [Infotainment + PC-AI]
             if cam_mode[0] == "FPP" and not full_map_open[0]:
-                # Left LCD: Digital Instrument Cluster (Speed km/h, Gear, TTC Bar, Live Rotating Wheel)
-                cl_rect = pygame.Rect(336, H - 186, 294, 122)
+                # 1) Left LCD: Digital Instrument Cluster (Speed km/h, Gear, Fuel Tank & Range, TTC Bar, Steering)
+                cl_rect = pygame.Rect(140, H - 190, 326, 126)
                 cl_surf = pygame.Surface((cl_rect.w, cl_rect.h), pygame.SRCALPHA)
-                cl_surf.fill((10, 14, 20, 232))
+                cl_surf.fill((10, 14, 20, 236))
                 screen.blit(cl_surf, cl_rect.topleft)
                 pygame.draw.rect(screen, (36, 44, 56), cl_rect, 4, border_radius=12)
                 pygame.draw.rect(screen, (57, 197, 207), cl_rect.inflate(-4, -4), 1, border_radius=10)
                 kmh = speed * 3.6
                 gear = "P" if (arrived[0] or (cmd["state"] == "BRAKE" and speed < 0.2)) else "D"
-                screen.blit(font_sm.render("DIGITAL CLUSTER  |  LCD", True, (110, 140, 165)), (cl_rect.x + 14, cl_rect.y + 8))
-                screen.blit(font_lg.render(f"{kmh:4.0f}", True, (255, 255, 255)), (cl_rect.x + 16, cl_rect.y + 30))
-                screen.blit(font_sm.render("km/h", True, (57, 197, 207)), (cl_rect.x + 104, cl_rect.y + 52))
-                pygame.draw.rect(screen, (35, 134, 54) if gear == "D" else (210, 153, 34), (cl_rect.x + 148, cl_rect.y + 34, 30, 32), border_radius=5)
-                screen.blit(font.render(gear, True, (255, 255, 255)), (cl_rect.x + 158, cl_rect.y + 42))
+                screen.blit(font_sm.render("CLUSTER LCD  |  [F] REFUEL", True, (110, 140, 165)), (cl_rect.x + 14, cl_rect.y + 8))
+                screen.blit(font_lg.render(f"{kmh:4.0f}", True, (255, 255, 255)), (cl_rect.x + 16, cl_rect.y + 28))
+                screen.blit(font_sm.render("km/h", True, (57, 197, 207)), (cl_rect.x + 104, cl_rect.y + 50))
+                pygame.draw.rect(screen, (35, 134, 54) if gear == "D" else (210, 153, 34), (cl_rect.x + 148, cl_rect.y + 32, 28, 30), border_radius=5)
+                screen.blit(font.render(gear, True, (255, 255, 255)), (cl_rect.x + 157, cl_rect.y + 39))
+                # Live Fuel Tank Gauge & Predictive Range
+                fuel_col = (248, 81, 73) if fuel_pct < 18 else ((227, 179, 65) if fuel_pct < 35 else (63, 185, 80))
+                pygame.draw.rect(screen, (30, 36, 46), (cl_rect.x + 14, cl_rect.y + 74, 156, 10), border_radius=4)
+                pygame.draw.rect(screen, fuel_col, (cl_rect.x + 14, cl_rect.y + 74, int(156 * max(0.03, min(1.0, fuel_pct / 100.0))), 10), border_radius=4)
+                screen.blit(font_sm.render(f"FUEL {fuel_l[0]:4.1f}L ({fuel_pct:2.0f}%) ~{est_range_km:3.0f}km", True, fuel_col), (cl_rect.x + 14, cl_rect.y + 88))
                 # Live rotating steering wheel inside cluster LCD
-                wcx, wcy, wcr = cl_rect.x + 236, cl_rect.y + 56, 30
+                wcx, wcy, wcr = cl_rect.x + 260, cl_rect.y + 56, 30
                 w_ang = -float(cmd["steer"]) * 3.2
                 pygame.draw.circle(screen, (57, 197, 207), (wcx, wcy), wcr, 4)
                 pygame.draw.circle(screen, (230, 237, 243), (wcx, wcy), 7)
@@ -1170,39 +1188,84 @@ def run_carla_session(cfg):
                                      (int(wcx + math.sin(sa) * (wcr - 3)), int(wcy - math.cos(sa) * (wcr - 3))), 3)
                 pygame.draw.circle(screen, (248, 81, 73),
                                    (int(wcx + math.sin(w_ang) * (wcr - 2)), int(wcy - math.cos(w_ang) * (wcr - 2))), 4)
-                # TTC Safety Bar along bottom of cluster LCD
                 ttc_val = float(cmd["min_ttc"])
                 ttc_frac = max(0.05, min(1.0, ttc_val / 6.0))
                 ttc_col = (248, 81, 73) if ttc_val < 1.8 else ((227, 179, 65) if ttc_val < 3.2 else (63, 185, 80))
-                pygame.draw.rect(screen, (30, 36, 46), (cl_rect.x + 14, cl_rect.y + 92, 180, 10), border_radius=4)
-                pygame.draw.rect(screen, ttc_col, (cl_rect.x + 14, cl_rect.y + 92, int(180 * ttc_frac), 10), border_radius=4)
-                ttc_lbl = f"TTC {ttc_val:4.1f}s" if ttc_val < 50 else "TTC CLEAR"
-                screen.blit(font_sm.render(ttc_lbl, True, ttc_col), (cl_rect.x + 202, cl_rect.y + 91))
-                screen.blit(font_sm.render(f"STEER {math.degrees(cmd['steer']):+5.1f} deg  |  {cmd['state']}", True, (180, 200, 215)), (cl_rect.x + 14, cl_rect.y + 73))
+                pygame.draw.rect(screen, (30, 36, 46), (cl_rect.x + 14, cl_rect.y + 106, 156, 8), border_radius=4)
+                pygame.draw.rect(screen, ttc_col, (cl_rect.x + 14, cl_rect.y + 106, int(156 * ttc_frac), 8), border_radius=4)
+                screen.blit(font_sm.render(f"TTC {ttc_val:3.1f}s" if ttc_val < 50 else "TTC CLEAR", True, ttc_col), (cl_rect.x + 182, cl_rect.y + 103))
+                screen.blit(font_sm.render(f"{fuel_rate_ema[0]:4.1f} L/100km", True, (170, 195, 215)), (cl_rect.x + 182, cl_rect.y + 88))
 
-                # Right LCD: Center Console Infotainment Screen (NAV B, ROS 2 Link, ComVis, LiDAR, Shield)
-                in_rect = pygame.Rect(650, H - 186, 294, 122)
+                # 2) Center LCD: Tesla-Style 3D Perspective Mini-World Screen!
+                mw_rect = pygame.Rect(482, H - 190, 316, 126)
+                mw_surf = pygame.Surface((mw_rect.w, mw_rect.h), pygame.SRCALPHA)
+                mw_surf.fill((8, 12, 18, 240))
+                # Perspective road grid vanishing toward horizon
+                h_y = 28
+                mx_c = mw_rect.w // 2
+                for gx_off in (-3.6, -1.75, 1.75, 3.6):
+                    p_near = (int(mx_c + gx_off * 24), mw_rect.h - 4)
+                    p_far = (int(mx_c + gx_off * 4.5), h_y)
+                    pygame.draw.line(mw_surf, (48, 66, 86), p_near, p_far, 1 if abs(gx_off) > 2 else 2)
+                for d_grid in (6, 12, 18, 26):
+                    t_p = d_grid / 30.0
+                    y_g = int(mw_rect.h - 6 - (mw_rect.h - h_y - 6) * (1.0 - (1.0 - t_p) ** 2))
+                    pygame.draw.line(mw_surf, (24, 34, 48), (18, y_g), (mw_rect.w - 18, y_g), 1)
+                # Predicted curved safety path ribbon inside 3D mini-world
+                p_arc_col = (248, 81, 73) if float(cmd.get("ai_risk", 0.0)) >= 70 else (46, 213, 115)
+                arc_pts_mw = []
+                for dx_m in range(2, 26, 2):
+                    yc_m = 0.5 * curv_arc * (dx_m ** 2)
+                    t_m = dx_m / 28.0
+                    sx_m = int(mx_c + yc_m * (22.0 - 15.0 * t_m))
+                    sy_m = int(mw_rect.h - 14 - (mw_rect.h - h_y - 14) * t_m)
+                    arc_pts_mw.append((sx_m, sy_m))
+                if len(arc_pts_mw) >= 2:
+                    pygame.draw.lines(mw_surf, p_arc_col, False, arc_pts_mw, 3)
+                # Live 3D cars & pedestrians projected into mini-world
+                for o_mw in all_obs[:10]:
+                    if 0.5 < o_mw["rel_x"] < 30.0 and abs(o_mw["rel_y"]) < 10.0:
+                        t_o = o_mw["rel_x"] / 30.0
+                        ox_m = int(mx_c + o_mw["rel_y"] * (22.0 - 15.0 * t_o))
+                        oy_m = int(mw_rect.h - 14 - (mw_rect.h - h_y - 14) * t_o)
+                        sc = max(0.35, 1.0 - t_o * 0.65)
+                        if o_mw["kind"] == "CAR":
+                            bw_m, bh_m = int(28 * sc), int(18 * sc)
+                            pygame.draw.rect(mw_surf, (235, 90, 80), (ox_m - bw_m // 2, oy_m - bh_m, bw_m, bh_m), border_radius=3)
+                            pygame.draw.rect(mw_surf, (255, 220, 220), (ox_m - bw_m // 2, oy_m - bh_m, bw_m, bh_m), 1, border_radius=3)
+                        else:
+                            pygame.draw.circle(mw_surf, (251, 191, 36), (ox_m, oy_m - 4), max(3, int(6 * sc)))
+                # Wireframe Ego 3D car silhouette at bottom center
+                pygame.draw.rect(mw_surf, (56, 189, 248), (mx_c - 18, mw_rect.h - 28, 36, 22), 2, border_radius=5)
+                pygame.draw.rect(mw_surf, (15, 25, 38), (mx_c - 14, mw_rect.h - 24, 28, 12), border_radius=3)
+                screen.blit(mw_surf, mw_rect.topleft)
+                pygame.draw.rect(screen, (36, 44, 56), mw_rect, 4, border_radius=12)
+                pygame.draw.rect(screen, (56, 189, 248), mw_rect.inflate(-4, -4), 1, border_radius=10)
+                screen.blit(font_sm.render("3D LIVE SURROUND  |  FSD VIEW", True, (56, 189, 248)), (mw_rect.x + 12, mw_rect.y + 7))
+
+                # 3) Right LCD: Center Console Infotainment Screen (NAV B, ROS 2 Link, ComVis, PC-AI Risk)
+                in_rect = pygame.Rect(814, H - 190, 326, 126)
                 in_surf = pygame.Surface((in_rect.w, in_rect.h), pygame.SRCALPHA)
-                in_surf.fill((12, 18, 26, 232))
+                in_surf.fill((12, 18, 26, 236))
                 screen.blit(in_surf, in_rect.topleft)
                 pygame.draw.rect(screen, (36, 44, 56), in_rect, 4, border_radius=12)
                 pygame.draw.rect(screen, (63, 185, 80) if matlab_active else (88, 166, 255), in_rect.inflate(-4, -4), 1, border_radius=10)
                 screen.blit(font_sm.render("INFOTAINMENT  |  ROS 2 HUD", True, (110, 140, 165)), (in_rect.x + 14, in_rect.y + 8))
                 link_col = (63, 185, 80) if matlab_active else (88, 166, 255)
                 link_txt = "MATLAB <-> ROS 2" if matlab_active else "LOCAL STANDALONE"
-                pygame.draw.rect(screen, link_col, (in_rect.x + 14, in_rect.y + 28, 132, 20), border_radius=4)
+                pygame.draw.rect(screen, link_col, (in_rect.x + 14, in_rect.y + 28, 140, 20), border_radius=4)
                 screen.blit(font_sm.render(link_txt, True, (10, 14, 18)), (in_rect.x + 22, in_rect.y + 32))
                 shield_col = (248, 81, 73) if cmd["shield"] else (63, 185, 80)
-                pygame.draw.rect(screen, shield_col, (in_rect.x + 156, in_rect.y + 28, 124, 20), border_radius=4)
-                screen.blit(font_sm.render("SHIELD: OVERRIDE" if cmd["shield"] else "SHIELD: ARMED", True, (255, 255, 255)), (in_rect.x + 164, in_rect.y + 32))
-                screen.blit(font.render(f"B: {dest_name[:16]}  ({dest_dist:.0f}m)", True, (255, 255, 255)), (in_rect.x + 14, in_rect.y + 56))
-                screen.blit(font_sm.render(f"ComVis : {cv_cars} CAR  |  {cv_pers} PERSON", True, (227, 179, 65)), (in_rect.x + 14, in_rect.y + 76))
+                pygame.draw.rect(screen, shield_col, (in_rect.x + 164, in_rect.y + 28, 146, 20), border_radius=4)
+                screen.blit(font_sm.render("SHIELD: OVERRIDE" if cmd["shield"] else "SHIELD: ARMED", True, (255, 255, 255)), (in_rect.x + 178, in_rect.y + 32))
+                screen.blit(font.render(f"B: {dest_name[:18]}  ({dest_dist:.0f}m)", True, (255, 255, 255)), (in_rect.x + 14, in_rect.y + 56))
+                screen.blit(font_sm.render(f"ComVis : {cv_cars} CAR  |  {cv_pers} PERSON", True, (227, 179, 65)), (in_rect.x + 14, in_rect.y + 78))
                 ai_r = float(cmd.get("ai_risk", 0.0))
                 ai_col = (248, 81, 73) if ai_r >= 70 else ((227, 179, 65) if ai_r >= 35 else (63, 185, 80))
-                ai_cause_s = str(cmd.get("ai_cause", "CLEAR"))[:16]
-                pygame.draw.rect(screen, (30, 36, 46), (in_rect.x + 14, in_rect.y + 98, 96, 10), border_radius=4)
-                pygame.draw.rect(screen, ai_col, (in_rect.x + 14, in_rect.y + 98, int(96 * max(0.06, min(1.0, ai_r / 100.0))), 10), border_radius=4)
-                screen.blit(font_sm.render(f"PC-AI {ai_r:2.0f} | {ai_cause_s}", True, ai_col), (in_rect.x + 116, in_rect.y + 96))
+                ai_cause_s = str(cmd.get("ai_cause", "CLEAR"))[:18]
+                pygame.draw.rect(screen, (30, 36, 46), (in_rect.x + 14, in_rect.y + 100, 108, 10), border_radius=4)
+                pygame.draw.rect(screen, ai_col, (in_rect.x + 14, in_rect.y + 100, int(108 * max(0.06, min(1.0, ai_r / 100.0))), 10), border_radius=4)
+                screen.blit(font_sm.render(f"PC-AI {ai_r:2.0f} | {ai_cause_s}", True, ai_col), (in_rect.x + 130, in_rect.y + 98))
 
             # Bottom Telemetry HUD Bar + LIVE Rotating Steering Wheel Indicator!
             hud = pygame.Surface((W - 28, 42), pygame.SRCALPHA)
