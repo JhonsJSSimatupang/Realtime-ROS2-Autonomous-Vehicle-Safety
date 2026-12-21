@@ -845,12 +845,12 @@ def run_carla_session(cfg):
                 lidar_arc_hits = int(np.sum(front_hits))
                 if lidar_arc_hits >= 12:
                     lidar_front_block = True
-                # Real 3D Rear LiDAR check (catches static props: trash cans, bollards, curbs, walls!)
-                rear_hits = (lp[:, 0] < -1.8) & (lp[:, 0] > -6.5) & (np.abs(lp[:, 1]) < 1.25) & (lp[:, 2] > -1.35) & (lp[:, 2] < 1.1)
+                # Real 3D Rear LiDAR check: start at x < -2.65m (PAST Ego's own trunk/bumper!) & z > -1.15m (ignore asphalt!)
+                rear_hits = (lp[:, 0] < -2.65) & (lp[:, 0] > -7.0) & (np.abs(lp[:, 1]) < 1.20) & (lp[:, 2] > -1.15) & (lp[:, 2] < 1.1)
                 n_rear = int(np.sum(rear_hits))
-                if n_rear >= 6:
+                if n_rear >= 10:
                     lidar_rear_dist_m = float(np.min(np.abs(lp[rear_hits, 0])))
-                    if lidar_rear_dist_m < 4.0:
+                    if lidar_rear_dist_m < 4.2:
                         lidar_rear_block = True
 
             # Gather nearby vehicles AND pedestrians
@@ -981,14 +981,16 @@ def run_carla_session(cfg):
                         cmd["state"] = "WAIT_SLOT" if curb_pocket_blocked else "PARKING_CURB"
                         cmd["throttle"] = min(cmd["throttle"], 0.22)
             if reverse_mode[0]:
-                # Smart AI Reverse: safely back up using Rear ComVis + 3D LiDAR (catches static props & walls!)
-                r_obj_blk = any(math.hypot(o["rel_x"], o["rel_y"]) < 3.5 for o in all_obs if o["rel_x"] < -0.5 and abs(o["rel_y"]) < 3.2)
+                # Smart AI Reverse: straight, steady backup using Rear ComVis + filtered 3D Rear LiDAR!
+                r_obj_blk = any(math.hypot(o["rel_x"], o["rel_y"]) < 3.6 for o in all_obs if o["rel_x"] < -1.5 and abs(o["rel_y"]) < 2.8)
                 r_blk = r_obj_blk or lidar_rear_block
                 cmd["state"] = "REV_STOP!" if r_blk else "REVERSE_AI"
                 cmd["throttle"] = 0.0 if r_blk else (0.28 if speed < 3.0 else 0.0)
                 cmd["brake"] = 0.9 if r_blk else 0.0
-                cmd["steer"] = max(-0.22, min(0.22, cmd["steer"] * -0.5))
+                # Gentle damped alignment only (never wobble/noyung while backing up!)
+                cmd["steer"] = max(-0.10, min(0.10, -heading_err * 0.25))
                 cmd["ai_cause"] = "REAR_LIDAR_STOP" if lidar_rear_block else ("REAR_OBJ_STOP" if r_obj_blk else "REVERSE_CAM_ON")
+                cmd["ai_risk"] = 95.0 if r_blk else 10.0
             last_steer_applied[0] = float(cmd["steer"])
 
             # Compute nearest Rear / Front / Side proximity distances (fuses actors + 3D Rear LiDAR!)
