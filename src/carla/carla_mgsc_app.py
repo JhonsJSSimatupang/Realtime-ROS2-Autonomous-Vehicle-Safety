@@ -25,6 +25,8 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
+from predictive_ai_safety import PredictiveAISafetyShield
+
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 Q_TABLE_PATH = os.path.join(ROOT, "src", "ros2_ws", "src", "ca_bridge", "ca_bridge", "q_table.json")
 ACTIONS = ("CRUISE_HOME", "OVERTAKE_RIGHT", "OVERTAKE_LEFT", "BRAKE")
@@ -489,6 +491,7 @@ def run_carla_session(cfg):
     lidar.listen(on_lidar)
 
     ctrl = PaperController(mode=cfg["mode"], v_ref=cfg["speed"], k_stanley=1.65)
+    ai_shield = PredictiveAISafetyShield(latency_ms=cfg["latency_ms"])
     lat_s = cfg["latency_ms"] / 1000.0
     noise_std = cfg["noise_m"]
     running = True
@@ -684,18 +687,22 @@ def run_carla_session(cfg):
             cross_track_err = 0.0
             can_left = False
             can_right = False
+            left_solid = False
+            right_solid = False
             if wp is not None:
                 lw = wp.get_left_lane()
                 rw = wp.get_right_lane()
                 lmk_type = str(wp.left_lane_marking.type) if wp.left_lane_marking else ""
                 rmk_type = str(wp.right_lane_marking.type) if wp.right_lane_marking else ""
+                left_solid = lmk_type in ("Solid", "SolidSolid")
+                right_solid = rmk_type in ("Solid", "SolidSolid")
                 # NEVER allow left lane change across Solid / SolidSolid (double-yellow) line!
                 can_left = (lw is not None and lw.lane_type == carla.LaneType.Driving
                             and (lw.lane_id * wp.lane_id > 0)
-                            and lmk_type not in ("Solid", "SolidSolid"))
+                            and not left_solid)
                 can_right = (rw is not None and rw.lane_type == carla.LaneType.Driving
                              and (rw.lane_id * wp.lane_id > 0)
-                             and rmk_type not in ("Solid", "SolidSolid"))
+                             and not right_solid)
             if target_pt is not None:
                 dx_w, dy_w = target_pt[0] - ex, target_pt[1] - ey
                 target_yaw = math.atan2(dy_w, dx_w)
@@ -773,7 +780,7 @@ def run_carla_session(cfg):
             else:
                 red_since[0] = None
 
-            # Compute Paper-Grounded Waypoint Stanley + Safe RL/CBF + Direction-of-Travel Safety Shield
+            # Compute Paper-Grounded Waypoint Stanley + Safe RL/CBF + Predictive Causal AI Safety Shield (PC-Shield)
             cmd = ctrl.compute(
                 speed, heading_err, cross_track_err, all_obs,
                 red_light=(red_light or arrived[0]),
@@ -784,8 +791,22 @@ def run_carla_session(cfg):
                 d_safe_m=d_safe_m,
                 wrong_way=wrong_way,
             )
-            if arrived[0]:
+            if not arrived[0]:
+                cmd = ai_shield.evaluate(
+                    speed, cmd, all_obs,
+                    red_light=red_light,
+                    can_left=can_left, can_right=can_right,
+                    left_solid=left_solid, right_solid=right_solid,
+                    lidar_front_block=lidar_front_block,
+                    wrong_way=wrong_way,
+                    latency_ms=cfg["latency_ms"],
+                )
+            else:
                 cmd["state"] = "ARRIVED_B"
+                cmd["ai_risk"] = 0.0
+                cmd["ai_cause"] = "ARRIVED_GOAL_B"
+                cmd["ai_maneuver"] = "PARK"
+                cmd["ai_d_safe"] = round(d_safe_m, 2)
             last_steer_applied[0] = float(cmd["steer"])
 
             # Dynamic stuck recovery: re-plan route if jammed (not red light / not arrived) > 4.5 s
@@ -840,6 +861,10 @@ def run_carla_session(cfg):
                                 "min_ttc": cmd["min_ttc"],
                                 "can_left": bool(can_left),
                                 "can_right": bool(can_right),
+                                "ai_risk": cmd.get("ai_risk", 0.0),
+                                "ai_cause": cmd.get("ai_cause", "CLEAR"),
+                                "ai_maneuver": cmd.get("ai_maneuver", "CRUISE"),
+                                "ai_d_safe": cmd.get("ai_d_safe", round(d_safe_m, 2)),
                             },
                             "obstacles": [{"id": o["id"], "y": round(o["wy"], 2), "rel_x": round(o["rel_x"], 2), "rel_y": round(o["rel_y"], 2), "kind": o["kind"]} for o in all_obs],
                         },
@@ -1093,9 +1118,13 @@ def run_carla_session(cfg):
                 pygame.draw.rect(screen, shield_col, (in_rect.x + 156, in_rect.y + 28, 124, 20), border_radius=4)
                 screen.blit(font_sm.render("SHIELD: OVERRIDE" if cmd["shield"] else "SHIELD: ARMED", True, (255, 255, 255)), (in_rect.x + 164, in_rect.y + 32))
                 screen.blit(font.render(f"B: {dest_name[:16]}  ({dest_dist:.0f}m)", True, (255, 255, 255)), (in_rect.x + 14, in_rect.y + 56))
-                screen.blit(font_sm.render(f"ComVis : {cv_cars} CAR  |  {cv_pers} PERSON", True, (227, 179, 65)), (in_rect.x + 14, in_rect.y + 78))
-                lidar_st_col = (248, 81, 73) if lidar_front_block else (63, 185, 80)
-                screen.blit(font_sm.render(f"LiDAR  : {'FRONT HAZARD!' if lidar_front_block else 'CORRIDOR CLEAR'}  (d={d_safe_m:.1f}m)", True, lidar_st_col), (in_rect.x + 14, in_rect.y + 96))
+                screen.blit(font_sm.render(f"ComVis : {cv_cars} CAR  |  {cv_pers} PERSON", True, (227, 179, 65)), (in_rect.x + 14, in_rect.y + 76))
+                ai_r = float(cmd.get("ai_risk", 0.0))
+                ai_col = (248, 81, 73) if ai_r >= 70 else ((227, 179, 65) if ai_r >= 35 else (63, 185, 80))
+                ai_cause_s = str(cmd.get("ai_cause", "CLEAR"))[:16]
+                pygame.draw.rect(screen, (30, 36, 46), (in_rect.x + 14, in_rect.y + 98, 96, 10), border_radius=4)
+                pygame.draw.rect(screen, ai_col, (in_rect.x + 14, in_rect.y + 98, int(96 * max(0.06, min(1.0, ai_r / 100.0))), 10), border_radius=4)
+                screen.blit(font_sm.render(f"PC-AI {ai_r:2.0f} | {ai_cause_s}", True, ai_col), (in_rect.x + 116, in_rect.y + 96))
 
             # Bottom Telemetry HUD Bar + LIVE Rotating Steering Wheel Indicator!
             hud = pygame.Surface((W - 28, 42), pygame.SRCALPHA)
