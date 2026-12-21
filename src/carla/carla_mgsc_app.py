@@ -869,10 +869,17 @@ def run_carla_session(cfg):
             else:
                 red_since[0] = None
 
-            # Smart AI Curbside Auto-Park: when within 16m of B, smoothly pull over to RIGHT curb (NOT middle of road!)
+            # Smart AI Curbside Auto-Park: check right curb pocket is FREE before pulling over!
+            curb_pocket_blocked = any(
+                -1.0 <= o["rel_x"] <= 14.0 and 0.9 <= o["rel_y"] <= 4.2 for o in all_obs
+            )
             parking_curb = (not arrived[0]) and (not reverse_mode[0]) and (5.0 <= dest_dist < 16.0) and (not red_light)
-            if parking_curb:
-                cross_track_err += 1.65
+            if parking_curb and not curb_pocket_blocked:
+                # Smoothly tuck toward right curb while staying parallel to road
+                cross_track_err += 1.25
+            elif parking_curb and curb_pocket_blocked:
+                # Spot occupied (e.g. parked car ahead) -> keep straight & aligned with lane!
+                cross_track_err = cross_track_err * 0.8
 
             # Compute Paper-Grounded Waypoint Stanley + Safe RL/CBF + Predictive Causal AI Safety Shield (PC-Shield)
             cmd = ctrl.compute(
@@ -897,6 +904,7 @@ def run_carla_session(cfg):
                 )
             if arrived[0]:
                 cmd["state"] = "PARKED_CURB"
+                cmd["steer"] = 0.0  # Straighten wheels neatly when parked!
                 cmd["ai_risk"] = 0.0
                 cmd["ai_cause"] = "PARKED_AT_CURB_B"
                 cmd["ai_maneuver"] = "PARK"
@@ -910,8 +918,8 @@ def run_carla_session(cfg):
                 if red_light and speed < 0.8 and cmd["state"] == "BRAKE":
                     cmd["state"] = "RED_LIGHT"
                 elif parking_curb and cmd["brake"] < 0.7:
-                    cmd["state"] = "PARKING_CURB"
-                    cmd["throttle"] = min(cmd["throttle"], 0.24)
+                    cmd["state"] = "WAIT_SLOT" if curb_pocket_blocked else "PARKING_CURB"
+                    cmd["throttle"] = min(cmd["throttle"], 0.22)
             if reverse_mode[0]:
                 # Smart AI Reverse: safely back up using Rear ComVis & halt automatically at < 3.5 m!
                 r_blk = any(math.hypot(o["rel_x"], o["rel_y"]) < 3.5 for o in all_obs if o["rel_x"] < -0.5 and abs(o["rel_y"]) < 3.2)
@@ -1316,7 +1324,7 @@ def run_carla_session(cfg):
             pygame.draw.line(screen, g_col, (rr_rect.x + 56 + sh_r // 2, rr_rect.y + 72), (rr_rect.right - 56 + sh_r // 2, rr_rect.y + 72), 1)
             r_bdr = (248, 81, 73) if reverse_mode[0] else (56, 189, 248)
             pygame.draw.rect(screen, r_bdr, rr_rect, 2)
-            r_lbl = "REAR ComVis [B:REV ON]" if reverse_mode[0] else "REAR ComVis [B:REV]"
+            r_lbl = "KAMERA BELAKANG [MUNDUR]" if reverse_mode[0] else "KAMERA BELAKANG [B]"
             screen.blit(font_sm.render(r_lbl, True, r_bdr), (rr_rect.x + 6, rr_rect.y + 5))
 
             if arrived[0]:
