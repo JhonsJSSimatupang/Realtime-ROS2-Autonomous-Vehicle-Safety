@@ -516,6 +516,8 @@ def run_carla_session(cfg):
         dest_btns.append((i, bl, pygame.Rect(bx0 + i * 86, 14, 82, 28)))
 
     fmap_rect = pygame.Rect(240, 70, 800, 560)
+    fmap_close_rect = pygame.Rect(fmap_rect.right - 42, fmap_rect.y + 9, 28, 26)
+    user_map_override = [False]
     route_path = []  # [(wx, wy), ...] planned by A* from Ego A -> Destination B
     route_dirty = [True]
     route_idx = [0]
@@ -562,8 +564,8 @@ def run_carla_session(cfg):
             if rec_dur > 0 and elapsed_s >= rec_dur:
                 running = False
                 break
-            # Optional scripted 5-min demo tour: opens [M] Map, switches A->B destinations & FPP/TPP!
-            if tour_mode:
+            # Optional scripted 5-min demo tour (only when recording MP4 & user has not overridden map manually!)
+            if tour_mode and not user_map_override[0]:
                 if elapsed_s < 8.0:
                     full_map_open[0] = True
                 elif elapsed_s < 10.0:
@@ -601,19 +603,26 @@ def run_carla_session(cfg):
                 if ev.type == pygame.QUIT:
                     running = False
                 elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
-                    if full_map_open[0] and fmap_rect.collidepoint(ev.pos):
-                        wx_c, wy_c = fmap_to_world(ev.pos[0], ev.pos[1])
-                        snapped = cmap.get_waypoint(carla.Location(x=wx_c, y=wy_c, z=0.5), project_to_road=True, lane_type=carla.LaneType.Driving)
-                        dst_loc = snapped.transform.location if snapped else carla.Location(x=wx_c, y=wy_c, z=0.5)
-                        custom_dest[0] = ("Custom Pin", dst_loc)
-                        route_dirty[0] = True
-                        arrived[0] = False
-                        full_map_open[0] = False
+                    if full_map_open[0]:
+                        if fmap_close_rect.collidepoint(ev.pos) or not fmap_rect.collidepoint(ev.pos):
+                            # Close button [X] OR clicking outside modal closes the map cleanly!
+                            full_map_open[0] = False
+                            user_map_override[0] = True
+                        else:
+                            wx_c, wy_c = fmap_to_world(ev.pos[0], ev.pos[1])
+                            snapped = cmap.get_waypoint(carla.Location(x=wx_c, y=wy_c, z=0.5), project_to_road=True, lane_type=carla.LaneType.Driving)
+                            dst_loc = snapped.transform.location if snapped else carla.Location(x=wx_c, y=wy_c, z=0.5)
+                            custom_dest[0] = ("Custom Pin", dst_loc)
+                            route_dirty[0] = True
+                            arrived[0] = False
+                            full_map_open[0] = False
+                            user_map_override[0] = True
                     else:
                         for i, _bl, rect in dest_btns:
                             if rect.collidepoint(ev.pos):
                                 if i == 4:
                                     full_map_open[0] = not full_map_open[0]
+                                    user_map_override[0] = True
                                 else:
                                     custom_dest[0] = None
                                     dest_idx[0] = i
@@ -623,10 +632,12 @@ def run_carla_session(cfg):
                     if ev.key == pygame.K_ESCAPE:
                         if full_map_open[0]:
                             full_map_open[0] = False
+                            user_map_override[0] = True
                         else:
                             running = False
                     elif ev.key == pygame.K_m:
                         full_map_open[0] = not full_map_open[0]
+                        user_map_override[0] = True
                     elif ev.key == pygame.K_v:
                         cam_mode[0] = "FPP" if cam_mode[0] == "TPP" else "TPP"
                         cam_main.set_transform(tf_fpp if cam_mode[0] == "FPP" else tf_tpp)
@@ -1156,6 +1167,9 @@ def run_carla_session(cfg):
                 pygame.draw.rect(screen, (26, 115, 232), fmap_rect, 3, border_radius=12)
                 pygame.draw.rect(screen, (255, 255, 255), (fmap_rect.x + 3, fmap_rect.y + 3, fmap_rect.w - 6, 38), border_radius=10)
                 screen.blit(font.render("CITY NAVIGATION MAP — Click any road to set Destination (B)  [M / ESC close]", True, (32, 33, 36)), (fmap_rect.x + 22, fmap_rect.y + 12))
+                # Clickable red [X] close button
+                pygame.draw.rect(screen, (234, 67, 53), fmap_close_rect, border_radius=5)
+                screen.blit(font.render("X", True, (255, 255, 255)), (fmap_close_rect.x + 9, fmap_close_rect.y + 5))
                 # Two-pass crisp Google-Maps white roads with gray casing (zero gaps!)
                 for (ax, ay), (bx, by) in road_segs_world:
                     pygame.draw.line(screen, (182, 192, 204), world_to_fmap(ax, ay), world_to_fmap(bx, by), 14)
