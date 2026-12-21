@@ -127,6 +127,12 @@ while ishandle(fig)
         if isfield(p.safety, 'can_left'), canL = logical(p.safety.can_left); end
         if isfield(p.safety, 'can_right'), canR = logical(p.safety.can_right); end
     end
+    lidarRearBlk = false; rearDistM = 99.0; revMode = false;
+    if isfield(p, 'safety')
+        if isfield(p.safety, 'lidar_rear_block'), lidarRearBlk = logical(p.safety.lidar_rear_block); end
+        if isfield(p.safety, 'lidar_rear_dist_m'), rearDistM = double(p.safety.lidar_rear_dist_m); end
+        if isfield(p.safety, 'reverse_mode'), revMode = logical(p.safety.reverse_mode); end
+    end
     dSafeM = max(5.5, 2.5 + spd * 0.8 + (spd * spd) / (2.0 * 6.5));
     wrongWay = abs(hErr) > 1.35;
     curvArc = 0.0;
@@ -184,7 +190,14 @@ while ishandle(fig)
     end
 
     % Lateral offset ONLY when adjacent driving lane exists
-    if strcmp(safeAct, 'OVERTAKE_RIGHT') && canR
+    if revMode
+        % Dedicated Reverse Braking Safety Supervisor inside MATLAB!
+        if lidarRearBlk || rearDistM < 4.0
+            safeAct = 'REV_STOP!'; shield = true; brk = 0.90; thr = 0.0;
+        else
+            safeAct = 'REVERSE_AI'; brk = 0.0; thr = min(0.28, max(0.0, (3.0 - spd) * 0.25));
+        end
+    elseif strcmp(safeAct, 'OVERTAKE_RIGHT') && canR
         latOff = 2.8; vTgt = vRef * 0.72; brk = 0.0;
     elseif strcmp(safeAct, 'OVERTAKE_LEFT') && canL
         latOff = -2.8; vTgt = vRef * 0.72; brk = 0.0;
@@ -235,11 +248,11 @@ while ishandle(fig)
             'STATUS  : CLOSED-LOOP AKTIF (#%d)\n' ...
             'DEST B  : %s (%.0f m)\n' ...
             'COMVIS  : CAR=%d | PERSON=%d | RED=%d\n' ...
-            'SAFETY  : LIDAR_BLK=%d | SHIELD=%d\n' ...
+            'SAFETY  : LIDAR_BLK=%d | REAR_BLK=%d (%.1fm) | SHIELD=%d\n' ...
             'STATE   : %s  (RL=%s)\n' ...
             'SPEED   : %.1f m/s | STEER=%+.1f deg\n' ...
             'MIN TTC : %.1f s'], ...
-            seq, destName, destDist, cvCars, cvPers, redLight, lidarBlk, shield, safeAct, rlAct, spd, steerDeg, minTTC));
+            seq, destName, destDist, cvCars, cvPers, redLight, lidarBlk, lidarRearBlk, rearDistM, shield, safeAct, rlAct, spd, steerDeg, minTTC));
         drawnow limitrate;
     end
 end
