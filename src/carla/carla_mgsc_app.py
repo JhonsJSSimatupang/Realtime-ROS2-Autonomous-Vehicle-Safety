@@ -426,12 +426,12 @@ def run_carla_session(cfg):
             cbp.set_attribute("lens_flare_intensity", "0.15")
         return world.spawn_actor(cbp, tf, attach_to=ego)
 
-    # Pre-sample Town10HD_Opt road network & lane segments for a true connected Navigation Map!
-    road_wps = cmap.generate_waypoints(3.0)
+    # Pre-sample Town10HD_Opt road network using every waypoint step so Google-Maps roads have zero gaps!
+    road_wps = cmap.generate_waypoints(2.5)
     road_pts_world = [(w.transform.location.x, w.transform.location.y) for w in road_wps]
     road_segs_world = []
-    for w in road_wps[::2]:
-        nx = w.next(3.5)
+    for w in road_wps:
+        nx = w.next(3.0)
         if nx:
             l0, l1 = w.transform.location, nx[0].transform.location
             road_segs_world.append(((l0.x, l0.y), (l1.x, l1.y)))
@@ -479,7 +479,7 @@ def run_carla_session(cfg):
 
     lidar.listen(on_lidar)
 
-    ctrl = PaperController(mode=cfg["mode"], v_ref=cfg["speed"])
+    ctrl = PaperController(mode=cfg["mode"], v_ref=cfg["speed"], k_stanley=1.65)
     lat_s = cfg["latency_ms"] / 1000.0
     noise_std = cfg["noise_m"]
     running = True
@@ -684,11 +684,11 @@ def run_carla_session(cfg):
                 dx_w, dy_w = target_pt[0] - ex, target_pt[1] - ey
                 target_yaw = math.atan2(dy_w, dx_w)
                 heading_err = wrap_angle(target_yaw - yaw_rad)
-                # Compute true cross-track error strictly from current lane centerline (NO curve-cutting over yellow line!)
+                # Compute TRUE signed lateral distance from current lane centerline using dot(delta, ego_right)
                 if wp is not None:
                     wl = wp.transform.location
-                    dwx, dwy = wl.x - ex, wl.y - ey
-                    cross_track_err = dwx * s + dwy * c
+                    rv = etf.get_right_vector()
+                    cross_track_err = (wl.x - ex) * rv.x + (wl.y - ey) * rv.y
                 else:
                     rlx = dx_w * c - dy_w * s
                     rly = dx_w * s + dy_w * c
@@ -907,15 +907,16 @@ def run_carla_session(cfg):
             n_pts = len(latest_lidar[0]) if latest_lidar[0] is not None else 0
             screen.blit(font_sm.render(f"LiDAR 3D ({n_pts} pts)", True, (57, 197, 207)), (lidar_rect.x + 8, lidar_rect.y + 6))
 
-            # 2) Top-Right Inner PiP: [Map] Circular City Navigation Radar (connected road segments, N compass, route line)
+            # 2) Top-Right Inner PiP: [Map] Google-Maps Style Navigation Radar (white roads, gray blocks, blue route, safety cone!)
             map_rad = 90
             map_rect = pygame.Rect(W - CV_W - 14 - map_rad * 2 - 14, 14, map_rad * 2, map_rad * 2)
             map_surf = pygame.Surface((map_rad * 2, map_rad * 2), pygame.SRCALPHA)
             mcx, mcy = map_rad, map_rad
-            # Map base (dark slate + subtle land-block tint)
-            pygame.draw.circle(map_surf, (24, 34, 44, 240), (mcx, mcy), map_rad)
-            # Draw connected road asphalt segments rotated to Ego-up!
-            for (ax, ay), (bx, by) in road_segs_world:
+            # Clean Google-Maps day-mode base
+            pygame.draw.circle(map_surf, (232, 236, 230, 248), (mcx, mcy), map_rad)
+            # Outer gray road casing, then crisp white asphalt fill (two-pass = zero seam gaps!)
+            vis_segs = []
+            for (ax, ay), (bx, by) in road_segs_world[::2]:
                 dax, day = ax - ex, ay - ey
                 if abs(dax) > 72.0 or abs(day) > 72.0:
                     continue
@@ -925,12 +926,18 @@ def run_carla_session(cfg):
                 p0 = (int(mcx + ary * 1.45), int(mcy - arx * 1.45))
                 p1 = (int(mcx + bry * 1.45), int(mcy - brx * 1.45))
                 if (p0[0] - mcx) ** 2 + (p0[1] - mcy) ** 2 < (map_rad - 6) ** 2 and (p1[0] - mcx) ** 2 + (p1[1] - mcy) ** 2 < (map_rad - 6) ** 2:
-                    pygame.draw.line(map_surf, (88, 102, 118), p0, p1, 7)
-                    pygame.draw.line(map_surf, (130, 144, 160), p0, p1, 1)
-            # Draw REAL A* glowing pink route line ahead (GTA VI style!)
+                    vis_segs.append((p0, p1))
+            for p0, p1 in vis_segs:
+                pygame.draw.line(map_surf, (182, 192, 204), p0, p1, 10)
+            for p0, p1 in vis_segs:
+                pygame.draw.line(map_surf, (255, 255, 255), p0, p1, 7)
+            # Safety shield cone ahead of Ego on the radar (green = clear, red = hazard!)
+            cone_col = (234, 67, 53, 85) if (lidar_front_block or wrong_way) else (52, 168, 83, 70)
+            pygame.draw.polygon(map_surf, cone_col, [(mcx, mcy), (mcx - 16, mcy - 34), (mcx + 16, mcy - 34)])
+            # Draw REAL A* Google-Blue route line ahead!
             if route_path:
                 route_pts = []
-                for rpx, rpy in route_path[route_idx[0]:route_idx[0] + 22]:
+                for rpx, rpy in route_path[route_idx[0]:route_idx[0] + 24]:
                     dx_r, dy_r = rpx - ex, rpy - ey
                     rx_r = dx_r * c - dy_r * s
                     ry_r = dx_r * s + dy_r * c
@@ -938,38 +945,40 @@ def run_carla_session(cfg):
                     if (px_r - mcx) ** 2 + (py_r - mcy) ** 2 < (map_rad - 6) ** 2:
                         route_pts.append((px_r, py_r))
                 if len(route_pts) >= 2:
-                    pygame.draw.lines(map_surf, (255, 85, 195), False, route_pts, 4)
+                    pygame.draw.lines(map_surf, (13, 71, 161), False, route_pts, 6)
+                    pygame.draw.lines(map_surf, (26, 115, 232), False, route_pts, 4)
             for o in obstacles:
                 msx = int(mcx + o["rel_y"] * 1.45)
                 msy = int(mcy - o["rel_x"] * 1.45)
                 if (msx - mcx) ** 2 + (msy - mcy) ** 2 < (map_rad - 8) ** 2:
-                    pygame.draw.circle(map_surf, (248, 81, 73), (msx, msy), 3)
+                    pygame.draw.circle(map_surf, (234, 67, 53), (msx, msy), 3)
             for p in pedestrians:
                 msx = int(mcx + p["rel_y"] * 1.45)
                 msy = int(mcy - p["rel_x"] * 1.45)
                 if (msx - mcx) ** 2 + (msy - mcy) ** 2 < (map_rad - 8) ** 2:
-                    pygame.draw.circle(map_surf, (227, 179, 65), (msx, msy), 2)
-            # Destination B pink pin clamped to radar rim
+                    pygame.draw.circle(map_surf, (251, 188, 4), (msx, msy), 2)
+            # Destination B red Google-Maps pin clamped to radar rim
             ddx, ddy = dest_loc.x - ex, dest_loc.y - ey
             drx = ddx * c - ddy * s
             dry = ddx * s + ddy * c
             ang = math.atan2(dry, drx)
             bsx = int(mcx + math.sin(ang) * (map_rad - 10))
             bsy = int(mcy - math.cos(ang) * (map_rad - 10))
-            pygame.draw.circle(map_surf, (255, 85, 195), (bsx, bsy), 6)
-            pygame.draw.circle(map_surf, (255, 255, 255), (bsx, bsy), 6, 1)
-            # Ego white GTA arrow
-            pygame.draw.polygon(map_surf, (255, 255, 255), [(mcx, mcy - 8), (mcx - 5, mcy + 6), (mcx, mcy + 3), (mcx + 5, mcy + 6)])
-            # Radar ring border + rotating 'N' North badge!
-            pygame.draw.circle(map_surf, (15, 18, 22), (mcx, mcy), map_rad, 4)
-            pygame.draw.circle(map_surf, (63, 185, 80), (mcx, mcy), map_rad - 2, 2)
+            pygame.draw.circle(map_surf, (234, 67, 53), (bsx, bsy), 6)
+            pygame.draw.circle(map_surf, (255, 255, 255), (bsx, bsy), 6, 2)
+            # Ego Google-Blue navigation arrow
+            pygame.draw.polygon(map_surf, (26, 115, 232), [(mcx, mcy - 8), (mcx - 5, mcy + 6), (mcx, mcy + 3), (mcx + 5, mcy + 6)])
+            pygame.draw.polygon(map_surf, (255, 255, 255), [(mcx, mcy - 8), (mcx - 5, mcy + 6), (mcx, mcy + 3), (mcx + 5, mcy + 6)], 1)
+            # Crisp border + rotating 'N' compass badge
+            pygame.draw.circle(map_surf, (255, 255, 255), (mcx, mcy), map_rad, 4)
+            pygame.draw.circle(map_surf, (52, 168, 83) if not (lidar_front_block or wrong_way) else (234, 67, 53), (mcx, mcy), map_rad - 1, 2)
             n_ang = -yaw_rad
             nx = int(mcx + math.sin(n_ang) * (map_rad - 10))
             ny = int(mcy - math.cos(n_ang) * (map_rad - 10))
-            pygame.draw.circle(map_surf, (0, 0, 0), (nx, ny), 8)
+            pygame.draw.circle(map_surf, (32, 33, 36), (nx, ny), 8)
             screen.blit(map_surf, map_rect.topleft)
             screen.blit(font_sm.render("N", True, (255, 255, 255)), (map_rect.x + nx - 3, map_rect.y + ny - 6))
-            screen.blit(font_sm.render(f"{dest_name[:9]} {dest_dist:.0f}m [M]", True, (255, 130, 210)), (map_rect.x + 28, map_rect.bottom + 4))
+            screen.blit(font_sm.render(f"{dest_name[:9]} {dest_dist:.0f}m [M]", True, (255, 255, 255)), (map_rect.x + 28, map_rect.bottom + 4))
 
             # 3) Top-Right Outer PiP: [ComVis] Front Camera + Real 3D-Projected Boxes
             cv_rect = pygame.Rect(W - CV_W - 14, 14, CV_W, CV_H)
@@ -1023,48 +1032,49 @@ def run_carla_session(cfg):
                    f"LIDAR={'BLK!' if lidar_front_block else 'OK  '} | {'MATLAB->ROS2' if matlab_active else 'LOCAL'}")
             screen.blit(font.render(txt, True, (230, 237, 243)), (26, H - 41))
 
-            # Optional FULL-SCREEN INTERACTIVE CITY NAVIGATION MAP (Press [M] -> click any road to set Destination B!)
+            # Optional FULL-SCREEN GOOGLE-MAPS STYLE NAVIGATION MAP (Press [M] -> click any road to set Destination B!)
             if full_map_open[0]:
                 ov = pygame.Surface((W, H), pygame.SRCALPHA)
-                ov.fill((0, 0, 0, 185))
+                ov.fill((0, 0, 0, 175))
                 screen.blit(ov, (0, 0))
-                pygame.draw.rect(screen, (22, 32, 42), fmap_rect, border_radius=12)
-                pygame.draw.rect(screen, (57, 197, 207), fmap_rect, 3, border_radius=12)
-                screen.blit(font.render("CITY NAVIGATION MAP — Click any road to set Destination (B)  [M / ESC close]", True, (180, 235, 255)), (fmap_rect.x + 24, fmap_rect.y + 12))
-                # Draw connected asphalt road network (true map look!)
+                pygame.draw.rect(screen, (232, 236, 230), fmap_rect, border_radius=12)
+                pygame.draw.rect(screen, (26, 115, 232), fmap_rect, 3, border_radius=12)
+                pygame.draw.rect(screen, (255, 255, 255), (fmap_rect.x + 3, fmap_rect.y + 3, fmap_rect.w - 6, 38), border_radius=10)
+                screen.blit(font.render("CITY NAVIGATION MAP — Click any road to set Destination (B)  [M / ESC close]", True, (32, 33, 36)), (fmap_rect.x + 22, fmap_rect.y + 12))
+                # Two-pass crisp Google-Maps white roads with gray casing (zero gaps!)
                 for (ax, ay), (bx, by) in road_segs_world:
-                    p0 = world_to_fmap(ax, ay)
-                    p1 = world_to_fmap(bx, by)
-                    pygame.draw.line(screen, (82, 96, 114), p0, p1, 8)
+                    pygame.draw.line(screen, (182, 192, 204), world_to_fmap(ax, ay), world_to_fmap(bx, by), 14)
                 for (ax, ay), (bx, by) in road_segs_world:
-                    p0 = world_to_fmap(ax, ay)
-                    p1 = world_to_fmap(bx, by)
-                    pygame.draw.line(screen, (145, 160, 178), p0, p1, 1)
-                # Label preset destinations on the map
-                for pn, pl in dest_presets:
-                    px_p, py_p = world_to_fmap(pl.x, pl.y)
-                    pygame.draw.circle(screen, (57, 197, 207), (px_p, py_p), 5)
-                    screen.blit(font_sm.render(pn.split()[0], True, (185, 225, 240)), (px_p + 7, py_p - 7))
-                for o in obstacles:
-                    fx, fy = world_to_fmap(o["wx"], o["wy"])
-                    pygame.draw.circle(screen, (248, 81, 73), (fx, fy), 4)
-                for p in pedestrians:
-                    fx, fy = world_to_fmap(p["wx"], p["wy"])
-                    pygame.draw.circle(screen, (227, 179, 65), (fx, fy), 3)
+                    pygame.draw.line(screen, (255, 255, 255), world_to_fmap(ax, ay), world_to_fmap(bx, by), 10)
+                # Google-Blue A* route line
                 ex_f, ey_f = world_to_fmap(ex, ey)
                 dx_f, dy_f = world_to_fmap(dest_loc.x, dest_loc.y)
                 if len(route_path) >= 2:
                     fpts = [world_to_fmap(rpx, rpy) for rpx, rpy in route_path[route_idx[0]:]]
                     if len(fpts) >= 2:
-                        pygame.draw.lines(screen, (255, 85, 195), False, fpts, 4)
+                        pygame.draw.lines(screen, (13, 71, 161), False, fpts, 7)
+                        pygame.draw.lines(screen, (26, 115, 232), False, fpts, 4)
                 else:
-                    pygame.draw.line(screen, (255, 85, 195), (ex_f, ey_f), (dx_f, dy_f), 3)
-                pygame.draw.circle(screen, (88, 166, 255), (ex_f, ey_f), 8)
+                    pygame.draw.line(screen, (26, 115, 232), (ex_f, ey_f), (dx_f, dy_f), 4)
+                # Preset landmarks
+                for pn, pl in dest_presets:
+                    px_p, py_p = world_to_fmap(pl.x, pl.y)
+                    pygame.draw.circle(screen, (52, 168, 83), (px_p, py_p), 6)
+                    pygame.draw.circle(screen, (255, 255, 255), (px_p, py_p), 6, 2)
+                    screen.blit(font_sm.render(pn.split()[0], True, (32, 33, 36)), (px_p + 8, py_p - 7))
+                for o in obstacles:
+                    fx, fy = world_to_fmap(o["wx"], o["wy"])
+                    pygame.draw.circle(screen, (234, 67, 53), (fx, fy), 4)
+                for p in pedestrians:
+                    fx, fy = world_to_fmap(p["wx"], p["wy"])
+                    pygame.draw.circle(screen, (251, 188, 4), (fx, fy), 3)
+                # Ego blue dot & Destination red pin
+                pygame.draw.circle(screen, (26, 115, 232), (ex_f, ey_f), 8)
                 pygame.draw.circle(screen, (255, 255, 255), (ex_f, ey_f), 8, 2)
-                pygame.draw.circle(screen, (255, 85, 195), (dx_f, dy_f), 9)
+                pygame.draw.circle(screen, (234, 67, 53), (dx_f, dy_f), 9)
                 pygame.draw.circle(screen, (255, 255, 255), (dx_f, dy_f), 9, 2)
-                screen.blit(font_sm.render("EGO (A)", True, (88, 166, 255)), (ex_f + 10, ey_f - 6))
-                screen.blit(font_sm.render(f"TUJUAN (B): {dest_name}", True, (255, 160, 225)), (dx_f + 12, dy_f - 6))
+                screen.blit(font_sm.render("A: EGO", True, (13, 71, 161)), (ex_f + 10, ey_f - 6))
+                screen.blit(font_sm.render(f"B: {dest_name} ({dest_dist:.0f}m)", True, (180, 35, 24)), (dx_f + 12, dy_f - 6))
 
             if rec_proc is not None and rec_proc.stdin is not None:
                 try:
