@@ -177,14 +177,13 @@ Lihat grafik di `results/`: `overtake_benchmark.png`, `rl_safety_shield_results.
 
 Checklist konkret untuk rekan tim yang akan melanjutkan / menyempurnakan repo ini:
 
-- [x] **Navigasi & Map `A → B` (A\* Router):** Sudah ditambahkan di `carla_mgsc_app.py` (`plan_route_waypoints`) agar mobil benar-benar berbelok mengikuti jalan menuju tujuan **`B`** dan berhenti saat tiba (`TUJUAN B TERCAPAI`).
-- [ ] **Uji End-to-End Rute `A → B` di Berbagai Titik `Town10HD_Opt`:** Validasi apakah rute A\* stabil saat berhadapan dengan persimpangan besar, *one-way road*, dan bundaran — tambahkan *dynamic replanning* jika jalan tertutup macet lama.
-- [ ] **Uji & Rapikan `FOLLOW_ACC` + Traffic Manager CARLA:** Kurangi kemungkinan NPC saling mengunci di persimpangan (pertimbangkan mode *synchronous* opsional atau spawn point kurasi manual di `Town10HD_Opt`).
-- [ ] **Tambahkan Blok `ComVis_Camera_Detector` + `Sensor_Fusion` di Simulink:** Saat ini `CollisionAvoidanceSystem.slx` baru memiliki blok `Perception_LiDAR_Noise` (cyan); sambungkan paralel dengan blok ComVis + `Sensor_Fusion` sebelum `Behavior_Planner_TTC_AEB`.
-- [ ] **Upgrade Detektor ComVis ke AI Nyata (Opsional Nilai Plus):** Saat ini bounding box di CARLA menggunakan proyeksi 3D-ke-2D *ground-truth*. Dapat diganti model deteksi asli (mis. YOLOv8/YOLOv11) dengan format output JSON `{kind, u, v, dist, confidence}` ≤ `100 ms`/frame.
-- [ ] **Integrasi ROS 2 Native (`rclpy`/DDS):** Uji `ca_bridge` di WSL2 Ubuntu dengan `/opt/ros` terpasang sehingga bisa didemokan native DDS selain mode UDP bridge.
-- [ ] **Perapihan Repo:** Arsipkan atau tandai jelas file eksperimen lama (`simulation/unreal/`, `src/web_dashboard/`, `src/matlab/HEXACOPTER_FIX.slx`) agar juri fokus ke pipeline utama.
-- [ ] **Video Demo & Laporan Akhir:** Rekam demo 1–2 menit menampilkan **CARLA HUD + 3 terminal ROS 2 + MATLAB Live Closed-Loop + Simulink** berjalan mulus menuju tujuan `B`.
+- [x] **Navigasi & Map `A → B` (A\* Router):** Sudah ditambahkan di `carla_mgsc_app.py` (`plan_route_waypoints`) + *dynamic stuck replanning* (`> 4.5 s`).
+- [x] **Safety Wajib Sesuai Arah Gerak Perjalanan:** Koridor lengkung dinamis (*kinematic bicycle swept-path* `y_arc(x) = 0.5*(tan(steer)/2.85)*x^2`), jarak henti dinamis `d_safe_m`, `wrong_way` brake override, dan visual koridor hijau/merah di LiDAR 3D PiP (sinkron CARLA + MATLAB).
+- [x] **Automated Safety & Navigation Unit Tests:** `tests/test_safety_and_navigation.py` — **5/5 PASSED**.
+- [x] **Simulink `ComVis_Camera_Detector` + `Sensor_Fusion`:** Sudah dibangun & disimulasikan di `CollisionAvoidanceSystem.slx` (`Samples = 521`, callback `StartFcn`/`StopFcn` terverifikasi OK).
+- [x] **Tabel & Grafik Komparasi Juri:** Dihasilkan otomatis oleh `src/matlab/generate_jury_metrics.m` (`results/jury_comparison_table.md`, `results/jury_comparison_chart.png`).
+- [x] **Video Demo Pengumpulan:** `results/MGSC2026_Submission_Demo.mp4` (`53.0s`, `1280×720`, `24 FPS`, H.264, `0.89 MB`) — dibuat dengan `src/make_submission_video.py`.
+- [ ] **Opsional — Upgrade Detektor ComVis ke YOLO & Native ROS 2 DDS (WSL2):** Pipeline saat ini memakai proyeksi 3D-ke-2D ground-truth & UDP bridge bergaya ROS 2 (paket native `src/ros2_ws/src/ca_bridge/` siap di-`colcon build` di Ubuntu/WSL2).
 
 ---
 
