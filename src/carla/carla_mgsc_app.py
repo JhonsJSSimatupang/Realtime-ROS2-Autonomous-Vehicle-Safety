@@ -885,7 +885,7 @@ def run_carla_session(cfg):
             curb_pocket_blocked = any(
                 -1.5 <= o["rel_x"] <= 12.0 and 1.1 <= o["rel_y"] <= 4.5 for o in all_obs
             )
-            parking_curb = (not arrived[0]) and (not reverse_mode[0]) and (dest_dist < 28.0) and (not red_light)
+            parking_curb = (not arrived[0]) and (not reverse_mode[0]) and (dest_dist < 32.0) and (not red_light)
             rightmost_wp = wp
             has_right_lane_to_merge = False
             if wp is not None and parking_curb:

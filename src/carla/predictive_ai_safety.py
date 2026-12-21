@@ -156,12 +156,16 @@ class PredictiveAISafetyShield:
                 out["throttle"] = 0.0
                 out["brake"] = round(min(1.0, max(0.45, base_risk / 100.0)), 3)
         elif base_risk >= 42.0:
-            # Medium predictive risk: preemptive gentle slowdown (smoother than any standard AEB!)
+            # Medium predictive risk: preemptive gentle slowdown WITHOUT stalling car to 0 m/s!
             ai_override = True
             out["shield"] = True
             out["state"] = "AI_PRE_SLOW"
-            out["throttle"] = round(min(b_thr, 0.14), 3)
-            out["brake"] = round(max(b_brk, min(0.42, (base_risk - 30.0) / 100.0)), 3)
+            if ego_speed > 3.5:
+                out["throttle"] = 0.0
+                out["brake"] = round(max(b_brk, min(0.32, (base_risk - 30.0) / 100.0)), 3)
+            else:
+                out["throttle"] = round(max(0.28, min(b_thr, 0.34)), 3)
+                out["brake"] = 0.0
 
         # Strict legal guard: never pull left across Solid / SolidSolid double-yellow line
         if left_solid and out["steer"] < -0.18 and not wrong_way:
