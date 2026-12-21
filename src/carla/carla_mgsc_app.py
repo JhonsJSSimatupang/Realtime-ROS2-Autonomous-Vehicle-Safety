@@ -290,11 +290,13 @@ def run_carla_session(cfg):
 
     # Synthesized zero-dependency automotive ADAS chimes ([S] mute/unmute toggle)
     sound_enabled = [True]
-    snd = {"brake": None, "caution": None, "arrive": None, "fuel": None, "refuel": None}
-    last_snd_t = {"brake": 0.0, "caution": 0.0, "fuel": 0.0}
+    snd = {"brake": None, "caution": None, "arrive": None, "fuel": None, "refuel": None, "engine": None, "pedal_brk": None, "park": None}
+    last_snd_t = {"brake": 0.0, "caution": 0.0, "fuel": 0.0, "pedal_brk": 0.0, "park": 0.0}
     arrived_played = [False]
+    eng_chan = [None]
     try:
         pygame.mixer.init(frequency=22050, size=-16, channels=2, buffer=512)
+        pygame.mixer.set_num_channels(8)
 
         def make_tone(freqs, dur_s=0.14, vol=0.22):
             sr = 22050
@@ -307,11 +309,29 @@ def run_carla_session(cfg):
             mono = np.concatenate(parts)
             return pygame.sndarray.make_sound(np.column_stack((mono, mono)))
 
+        sr = 22050
+        # Seamless soft EV/engine hum loop (low harmonic drone)
+        t_eng = np.linspace(0.0, 0.5, int(sr * 0.5), endpoint=False)
+        w_eng = (0.55 * np.sin(2 * np.pi * 84.0 * t_eng) + 0.30 * np.sin(2 * np.pi * 168.0 * t_eng) + 0.15 * np.sin(2 * np.pi * 252.0 * t_eng))
+        mono_eng = (w_eng * 0.12 * 32767.0).astype(np.int16)
+        snd["engine"] = pygame.sndarray.make_sound(np.column_stack((mono_eng, mono_eng)))
+
+        # Soft brake-pedal low-freq thud/whoosh
+        t_bp = np.linspace(0.0, 0.18, int(sr * 0.18), endpoint=False)
+        f_bp = np.linspace(150.0, 58.0, len(t_bp))
+        env_bp = np.exp(-t_bp * 12.0)
+        mono_bp = (np.sin(2 * np.pi * np.cumsum(f_bp) / sr) * env_bp * 0.24 * 32767.0).astype(np.int16)
+        snd["pedal_brk"] = pygame.sndarray.make_sound(np.column_stack((mono_bp, mono_bp)))
+
         snd["brake"] = make_tone((1080, 880), dur_s=0.11, vol=0.28)
         snd["caution"] = make_tone((660,), dur_s=0.13, vol=0.16)
         snd["arrive"] = make_tone((523, 659, 784), dur_s=0.16, vol=0.24)
         snd["fuel"] = make_tone((440, 392), dur_s=0.14, vol=0.18)
         snd["refuel"] = make_tone((587, 880), dur_s=0.09, vol=0.20)
+        snd["park"] = make_tone((940,), dur_s=0.06, vol=0.16)
+        eng_chan[0] = pygame.mixer.Channel(0)
+        eng_chan[0].set_volume(0.0)
+        eng_chan[0].play(snd["engine"], loops=-1)
     except Exception:
         sound_enabled[0] = False
 
@@ -864,6 +884,31 @@ def run_carla_session(cfg):
                 arrived_played[0] = False
             last_steer_applied[0] = float(cmd["steer"])
 
+            # Compute nearest Rear / Front / Side proximity distances for 3D parking-sensor radar!
+            rear_cands = [math.hypot(o["rel_x"], o["rel_y"]) for o in all_obs if o["rel_x"] < -1.0 and abs(o["rel_y"]) < 3.6]
+            front_cands = [math.hypot(o["rel_x"], o["rel_y"]) for o in all_obs if o["rel_x"] > 1.0 and abs(o["rel_y"]) < 3.2]
+            rear_dist_m = min(rear_cands) if rear_cands else 99.0
+            front_dist_m = min(front_cands) if front_cands else 99.0
+
+            # Dynamic engine throttle hum + brake pedal sound + rear parking beep
+            if eng_chan[0] is not None:
+                if sound_enabled[0] and (speed > 0.25 or float(cmd.get("throttle", 0.0)) > 0.05):
+                    eng_vol = min(0.85, 0.14 + float(cmd.get("throttle", 0.0)) * 0.50 + min(0.25, speed * 0.02))
+                    eng_chan[0].set_volume(eng_vol)
+                else:
+                    eng_chan[0].set_volume(0.0)
+            if sound_enabled[0] and not arrived[0]:
+                if float(cmd.get("brake", 0.0)) > 0.35 and speed > 0.8 and (now - last_snd_t["pedal_brk"] > 1.1):
+                    if snd["pedal_brk"] is not None:
+                        snd["pedal_brk"].play()
+                    last_snd_t["pedal_brk"] = now
+                if rear_dist_m < 8.5:
+                    park_cd = 0.28 if rear_dist_m < 4.0 else 0.72
+                    if now - last_snd_t["park"] > park_cd:
+                        if snd["park"] is not None:
+                            snd["park"].play()
+                        last_snd_t["park"] = now
+
             # Play non-intrusive cooldown-gated ADAS audio alerts
             if sound_enabled[0] and not arrived[0]:
                 ai_r_s = float(cmd.get("ai_risk", 0.0))
@@ -1295,6 +1340,35 @@ def run_carla_session(cfg):
             # Top red center stripe on wheel rim
             pygame.draw.circle(screen, (248, 81, 73),
                                (int(swx + math.sin(sw_ang) * (swr - 1)), int(swy - math.cos(sw_ang) * (swr - 1))), 3)
+
+            # 3D-Style Proximity Sensor Radar Badge (Rear & Front exact distance in meters!)
+            if not full_map_open[0]:
+                pr_rect = pygame.Rect(424, 50, 232, 74)
+                pr_surf = pygame.Surface((pr_rect.w, pr_rect.h), pygame.SRCALPHA)
+                pr_surf.fill((10, 14, 22, 215))
+                screen.blit(pr_surf, pr_rect.topleft)
+                def zone_col(d):
+                    return (248, 81, 73) if d < 4.5 else ((251, 191, 36) if d < 9.0 else (52, 211, 153))
+                rc, fc = zone_col(rear_dist_m), zone_col(front_dist_m)
+                pygame.draw.rect(screen, (36, 46, 62), pr_rect, 2, border_radius=8)
+                # 3D-extruded top-down Ego car centered horizontally
+                pcx, pcy = pr_rect.x + 58, pr_rect.y + 37
+                # Front & Rear glowing radar arc waves
+                for r_w, ang_s, ang_e, wc in ((22, 2.35, 3.93, rc), (30, 2.40, 3.88, rc), (22, -0.78, 0.78, fc), (30, -0.72, 0.72, fc)):
+                    pygame.draw.arc(screen, wc, (pcx - r_w, pcy - r_w // 2 - 4, r_w * 2, r_w + 8), ang_s, ang_e, 2)
+                # Shadow + 3D car body + roof glass
+                pygame.draw.rect(screen, (4, 6, 10), (pcx - 16, pcy - 7, 34, 18), border_radius=4)
+                pygame.draw.rect(screen, (56, 189, 248), (pcx - 17, pcy - 9, 34, 16), border_radius=4)
+                pygame.draw.rect(screen, (15, 23, 42), (pcx - 9, pcy - 6, 18, 10), border_radius=3)
+                # Taillights (left = rear) & Headlights (right = front)
+                pygame.draw.line(screen, (248, 81, 73), (pcx - 17, pcy - 7), (pcx - 17, pcy + 5), 2)
+                pygame.draw.line(screen, (255, 250, 200), (pcx + 17, pcy - 7), (pcx + 17, pcy + 5), 2)
+                # Exact metric readouts
+                screen.blit(font_sm.render("3D PROXIMITY RADAR", True, (130, 155, 180)), (pr_rect.x + 102, pr_rect.y + 9))
+                r_txt = f"REAR : {rear_dist_m:4.1f} m" if rear_dist_m < 50 else "REAR : CLEAR"
+                f_txt = f"FRONT: {front_dist_m:4.1f} m" if front_dist_m < 50 else "FRONT: CLEAR"
+                screen.blit(font.render(r_txt, True, rc), (pr_rect.x + 102, pr_rect.y + 27))
+                screen.blit(font.render(f_txt, True, fc), (pr_rect.x + 102, pr_rect.y + 47))
 
             # Optional FULL-SCREEN GOOGLE-MAPS STYLE NAVIGATION MAP (Press [M] -> click any road to set Destination B!)
             if full_map_open[0]:
