@@ -477,6 +477,7 @@ def run_carla_session(cfg):
     # Shared sensor buffers
     latest_main = [None]
     latest_comvis = [None]
+    latest_rear = [None]
     latest_lidar = [None]
     lidar_ring = collections.deque(maxlen=8)  # Stack 8 sweeps = FULL 360° dense rainbow LiDAR!
 
@@ -522,8 +523,10 @@ def run_carla_session(cfg):
     tf_tpp = carla.Transform(carla.Location(x=-7.0, z=2.9), carla.Rotation(pitch=-12))
     tf_fpp = carla.Transform(carla.Location(x=0.06, y=-0.36, z=1.22), carla.Rotation(pitch=-6))
     CV_W, CV_H, CV_FOV = 320, 180, 75
+    RW, RH, R_FOV = 220, 124, 95
     cam_main = make_cam(W, H, 96, tf_fpp if start_fpp else tf_tpp)
     cam_comvis = make_cam(CV_W, CV_H, CV_FOV, carla.Transform(carla.Location(x=1.6, z=1.45), carla.Rotation(pitch=-2)))
+    cam_rear = make_cam(RW, RH, R_FOV, carla.Transform(carla.Location(x=-2.1, z=1.35), carla.Rotation(pitch=-10, yaw=180)))
 
     # High-Density 3D Multi-Channel LiDAR (Vivid Rainbow Point Cloud)
     lbp = bp_lib.find("sensor.lidar.ray_cast")
@@ -534,7 +537,7 @@ def run_carla_session(cfg):
     lbp.set_attribute("upper_fov", "10.0")
     lbp.set_attribute("lower_fov", "-28.0")
     lidar = world.spawn_actor(lbp, carla.Transform(carla.Location(x=0.0, z=2.15)), attach_to=ego)
-    actors.extend([cam_main, cam_comvis, lidar])
+    actors.extend([cam_main, cam_comvis, cam_rear, lidar])
 
     def to_surface(image):
         arr = np.frombuffer(image.raw_data, dtype=np.uint8).reshape((image.height, image.width, 4))[:, :, :3][:, :, ::-1]
@@ -542,6 +545,7 @@ def run_carla_session(cfg):
 
     cam_main.listen(lambda img: latest_main.__setitem__(0, to_surface(img)))
     cam_comvis.listen(lambda img: latest_comvis.__setitem__(0, to_surface(img)))
+    cam_rear.listen(lambda img: latest_rear.__setitem__(0, to_surface(img)))
 
     def on_lidar(pc):
         pts = np.frombuffer(pc.raw_data, dtype=np.float32).reshape((-1, 4)).copy()
@@ -591,6 +595,7 @@ def run_carla_session(cfg):
     fuel_l = [42.5]
     fuel_rate_ema = [7.4]  # smoothed L/100km
     last_loop_t = [time.time()]
+    reverse_mode = [False]  # [B] Backup / Reverse with rear ComVis + auto-stop guard
 
     # Optional automatic MP4 recorder (uses ffmpeg stdin pipe)
     rec_proc = None
@@ -722,6 +727,8 @@ def run_carla_session(cfg):
                             snd["refuel"].play()
                     elif ev.key == pygame.K_s:
                         sound_enabled[0] = not sound_enabled[0]
+                    elif ev.key == pygame.K_b:
+                        reverse_mode[0] = not reverse_mode[0]  # Toggle smart reverse parking mode
 
             etf = ego.get_transform()
             ex, ey, ez = etf.location.x, etf.location.y, etf.location.z
@@ -862,6 +869,11 @@ def run_carla_session(cfg):
             else:
                 red_since[0] = None
 
+            # Smart AI Curbside Auto-Park: when within 16m of B, smoothly pull over to RIGHT curb (NOT middle of road!)
+            parking_curb = (not arrived[0]) and (not reverse_mode[0]) and (5.0 <= dest_dist < 16.0) and (not red_light)
+            if parking_curb:
+                cross_track_err += 1.65
+
             # Compute Paper-Grounded Waypoint Stanley + Safe RL/CBF + Predictive Causal AI Safety Shield (PC-Shield)
             cmd = ctrl.compute(
                 speed, heading_err, cross_track_err, all_obs,
@@ -884,11 +896,9 @@ def run_carla_session(cfg):
                     latency_ms=cfg["latency_ms"],
                 )
             if arrived[0]:
-                cmd["state"] = "ARRIVED_B"
-            elif red_light and speed < 0.8 and cmd["state"] == "BRAKE":
-                cmd["state"] = "RED_LIGHT"
+                cmd["state"] = "PARKED_CURB"
                 cmd["ai_risk"] = 0.0
-                cmd["ai_cause"] = "ARRIVED_GOAL_B"
+                cmd["ai_cause"] = "PARKED_AT_CURB_B"
                 cmd["ai_maneuver"] = "PARK"
                 cmd["ai_d_safe"] = round(d_safe_m, 2)
                 if not arrived_played[0]:
@@ -897,6 +907,19 @@ def run_carla_session(cfg):
                         snd["arrive"].play()
             else:
                 arrived_played[0] = False
+                if red_light and speed < 0.8 and cmd["state"] == "BRAKE":
+                    cmd["state"] = "RED_LIGHT"
+                elif parking_curb and cmd["brake"] < 0.7:
+                    cmd["state"] = "PARKING_CURB"
+                    cmd["throttle"] = min(cmd["throttle"], 0.24)
+            if reverse_mode[0]:
+                # Smart AI Reverse: safely back up using Rear ComVis & halt automatically at < 3.5 m!
+                r_blk = any(math.hypot(o["rel_x"], o["rel_y"]) < 3.5 for o in all_obs if o["rel_x"] < -0.5 and abs(o["rel_y"]) < 3.2)
+                cmd["state"] = "REV_STOP!" if r_blk else "REVERSE_AI"
+                cmd["throttle"] = 0.0 if r_blk else (0.28 if speed < 3.0 else 0.0)
+                cmd["brake"] = 0.9 if r_blk else 0.0
+                cmd["steer"] = max(-0.22, min(0.22, cmd["steer"] * -0.5))
+                cmd["ai_cause"] = "REAR_OBJ_STOP" if r_blk else "REVERSE_CAM_ON"
             last_steer_applied[0] = float(cmd["steer"])
 
             # Compute nearest Rear / Front / Side proximity distances for 3D parking-sensor radar!
@@ -1038,6 +1061,7 @@ def run_carla_session(cfg):
                     throttle=float(act["throttle"]),
                     steer=float(act["steer"]),
                     brake=float(act["brake"]),
+                    reverse=bool(reverse_mode[0]),
                 ))
 
             # ---------------- RENDER EXACT SKETCH HUD ----------------
@@ -1263,6 +1287,37 @@ def run_carla_session(cfg):
                 screen.blit(font_sm.render("RED LIGHT!", True, (255, 255, 255)), (cv_rect.x + 14, cv_rect.y + 26))
             pygame.draw.rect(screen, (63, 185, 80), cv_rect, 2)
             screen.blit(font_sm.render("ComVis CAMERA", True, (63, 185, 80)), (cv_rect.x + 8, cv_rect.y + 6))
+
+            # 4) Rear ComVis Backup Camera (with 3D->2D boxes + dynamic parking guide lines!)
+            rr_rect = pygame.Rect(W - RW - 14, cv_rect.bottom + 8, RW, RH)
+            if latest_rear[0] is not None:
+                screen.blit(latest_rear[0], rr_rect.topleft)
+            else:
+                pygame.draw.rect(screen, (15, 20, 26), rr_rect)
+            r_cam_tf = cam_rear.get_transform()
+            for o in all_obs:
+                if o["dist"] > 30.0 or o["rel_x"] > 0.0:
+                    continue
+                proj_r = project_point_to_cam(o["wx"], o["wy"], o["wz"], r_cam_tf, RW, RH, R_FOV)
+                if proj_r is None:
+                    continue
+                ur, vr, dr = proj_r
+                if 4 <= ur <= RW - 4 and 4 <= vr <= RH - 4:
+                    bw_r = max(14, min(90, int((310.0 if o["kind"] == "CAR" else 100.0) / max(2.5, dr))))
+                    bh_r = max(12, int(bw_r * (0.65 if o["kind"] == "CAR" else 1.9)))
+                    col_r = (248, 81, 73) if dr < 4.5 else ((251, 191, 36) if dr < 9.0 else (52, 211, 153))
+                    pygame.draw.rect(screen, col_r, (int(rr_rect.x + ur - bw_r // 2), int(rr_rect.y + vr - bh_r // 2), bw_r, bh_r), 2)
+                    screen.blit(font_sm.render(f"{o['kind']} {dr:.0f}m", True, col_r), (int(rr_rect.x + ur - bw_r // 2), max(rr_rect.y + 16, int(rr_rect.y + vr - bh_r // 2 - 12))))
+            # Dynamic curved backup parking guide lines
+            g_col = (248, 81, 73) if rear_dist_m < 4.5 else ((251, 191, 36) if rear_dist_m < 9.0 else (52, 211, 153))
+            sh_r = int(-float(cmd["steer"]) * 70)
+            pygame.draw.line(screen, g_col, (rr_rect.x + 28, rr_rect.bottom - 4), (rr_rect.x + 68 + sh_r, rr_rect.y + 52), 2)
+            pygame.draw.line(screen, g_col, (rr_rect.right - 28, rr_rect.bottom - 4), (rr_rect.right - 68 + sh_r, rr_rect.y + 52), 2)
+            pygame.draw.line(screen, g_col, (rr_rect.x + 56 + sh_r // 2, rr_rect.y + 72), (rr_rect.right - 56 + sh_r // 2, rr_rect.y + 72), 1)
+            r_bdr = (248, 81, 73) if reverse_mode[0] else (56, 189, 248)
+            pygame.draw.rect(screen, r_bdr, rr_rect, 2)
+            r_lbl = "REAR ComVis [B:REV ON]" if reverse_mode[0] else "REAR ComVis [B:REV]"
+            screen.blit(font_sm.render(r_lbl, True, r_bdr), (rr_rect.x + 6, rr_rect.y + 5))
 
             if arrived[0]:
                 arr_surf = pygame.Surface((420, 48), pygame.SRCALPHA)
