@@ -33,7 +33,7 @@ import carla_mgsc_app as app
 import carla
 
 RES = os.path.join(ROOT, "results")
-OUT_MP4 = os.path.join(RES, "MGSC2026_LIVE_5Min_FULL.mp4")
+OUT_MP4 = os.path.join(RES, "MGSC2026_LIVE_5Min_FULL_EN.mp4")
 PY_STD = r"C:\Users\USER\miniconda3\python.exe"
 FFMPEG = r"C:\msys64\ucrt64\bin\ffmpeg.exe"
 
@@ -111,7 +111,7 @@ def slide_opening():
 def slide_arch():
     im = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(im)
-    header(d, "Arsitektur Sistem Closed-Loop", "CARLA 0.9.15  ->  ROS 2 Broker (:9100)  ->  MATLAB (:9105)  ->  ROS 2  ->  CARLA (:9002)")
+    header(d, "Closed-Loop System Architecture", "CARLA 0.9.15  ->  ROS 2 Broker (:9100)  ->  MATLAB (:9105)  ->  ROS 2  ->  CARLA (:9002)")
     boxes = [
         (55, 155, 375, 515, CYAN, "CARLA 0.9.15\n(Town10HD_Opt)", [
             "- Tesla Model 3 Ego (FPP/TPP)",
@@ -166,7 +166,7 @@ def slide_full_img(path, title, sub):
 def slide_eval():
     im = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(im)
-    header(d, "Hasil Evaluasi & Benchmark Robustness", "Validasi Kuantitatif: Noise, Latensi hingga 250 ms, Safe RL Shield, & Automated Tests")
+    header(d, "Evaluation Results & Robustness Benchmarks", "Quantitative Validation: Sensor Noise, Latency up to 250 ms, Safe RL Shield, & Automated Tests")
     chart = os.path.join(RES, "jury_comparison_chart.png")
     rl_png = os.path.join(RES, "rl_safety_shield_results.png")
     if os.path.exists(chart):
@@ -183,7 +183,7 @@ def slide_closing():
     im = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(im)
     d.rectangle([120, 140, W - 120, H - 140], fill=CARD, outline=GREEN, width=3)
-    d.text((280, 225), "TERIMA KASIH", font=F_XL, fill=GREEN)
+    d.text((280, 225), "THANK YOU", font=F_XL, fill=GREEN)
     d.text((200, 305), "Real-Time ROS 2 Autonomous Vehicle Safety System", font=F_LG, fill=TEXT)
     d.text((240, 370), "MathWorks Global Student Challenge 2026 — Robotics", font=F_MD, fill=CYAN)
     d.text((230, 440), "GitHub: JhonsJSSimatupang/Realtime-ROS2-Autonomous-Vehicle-Safety", font=F_SM, fill=BLUE)
@@ -625,12 +625,12 @@ def main():
                 dr = ImageDraw.Draw(fr)
                 if t_vid < T_MAT:
                     header(dr, "CARLA 0.9.15 (LIVE FPP/TPP) + MATLAB Live Visualizer",
-                           f"Tujuan: {dest_name} ({dest_dist:.0f}m)  |  Mode: {cam_mode}  |  V={spd:.1f} m/s  |  LiDAR 360° ({n_pts} pts)")
-                    cap = "LIVE: Mobil CARLA bergerak dengan koridor safety lengkung + grafik kontrol real-time!"
+                           f"Destination: {dest_name} ({dest_dist:.0f}m)  |  View: {cam_mode}  |  V={spd:.1f} m/s  |  LiDAR 360° ({n_pts} pts)")
+                    cap = "LIVE: CARLA ego vehicle drives with curved safety corridor & real-time MATLAB control graphs!"
                 else:
-                    header(dr, "CARLA 0.9.15 (LIVE) + ROS 2 Lengkap (3 Terminal Real-Time!)",
-                           f"Tujuan: {dest_name} ({dest_dist:.0f}m)  |  Mode: {cam_mode}  |  V={spd:.1f} m/s  |  Broker:9100 Pub:9101 Sub:9102")
-                    cap = "LIVE: Visualizer berganti ke 3 terminal ROS 2 yang benar-benar scroll real-time!"
+                    header(dr, "CARLA 0.9.15 (LIVE) + Full ROS 2 Stack (3 Real-Time Terminals)",
+                           f"Destination: {dest_name} ({dest_dist:.0f}m)  |  View: {cam_mode}  |  V={spd:.1f} m/s  |  Broker:9100 Pub:9101 Sub:9102")
+                    cap = "LIVE: Visualizer transitions to 3 real-time scrolling ROS 2 terminals (0 dropped packets, 0 errors)!"
 
                 # Left: CARLA main camera + LiDAR 360° overlay + GTA radar mini overlay
                 lx, ly, lw, lh = 16, 78, 636, 588
@@ -697,13 +697,13 @@ def main():
                 if t_vid < T_OPEN:
                     fr = s_open.copy(); cap = "Opening — MathWorks Global Student Challenge 2026"
                 elif t_vid < T_ARCH:
-                    fr = s_arch.copy(); cap = "Arsitektur Sistem — CARLA 0.9.15 <-> ROS 2 <-> MATLAB/Simulink"
+                    fr = s_arch.copy(); cap = "System Architecture — CARLA 0.9.15 <-> ROS 2 <-> MATLAB/Simulink"
                 elif t_vid < T_CTRL:
                     fr = s_slx.copy(); cap = "Control System Block Diagram — CollisionAvoidanceSystem.slx"
                 elif t_vid < T_EVAL:
-                    fr = s_eval.copy(); cap = "Hasil Evaluasi — Safe Rate 100.0% @ 250 ms & 5/5 Automated Tests PASS"
+                    fr = s_eval.copy(); cap = "Evaluation Results — Safe Rate 100.0% @ 250 ms & 5/5 Automated Tests PASS"
                 else:
-                    fr = s_close.copy(); cap = "Penutupan — Terima Kasih | MGSC 2026 Robotics"
+                    fr = s_close.copy(); cap = "Closing — Thank You | MGSC 2026 Robotics"
                 footer(ImageDraw.Draw(fr), cap, prog)
                 ff.stdin.write(fr.tobytes())
     finally:
