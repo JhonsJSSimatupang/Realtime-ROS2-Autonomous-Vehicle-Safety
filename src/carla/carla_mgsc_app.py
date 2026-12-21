@@ -421,9 +421,9 @@ def run_carla_session(cfg):
         cbp.set_attribute("enable_postprocess_effects", "true")
         cbp.set_attribute("gamma", "2.2")
         if cbp.has_attribute("bloom_intensity"):
-            cbp.set_attribute("bloom_intensity", "0.4")
+            cbp.set_attribute("bloom_intensity", "0.25")
         if cbp.has_attribute("lens_flare_intensity"):
-            cbp.set_attribute("lens_flare_intensity", "0.15")
+            cbp.set_attribute("lens_flare_intensity", "0.05")
         return world.spawn_actor(cbp, tf, attach_to=ego)
 
     # Pre-sample Town10HD_Opt road network using every waypoint step so Google-Maps roads have zero gaps!
@@ -449,9 +449,9 @@ def run_carla_session(cfg):
     start_fpp = bool(cfg.get("tour"))
     cam_mode = ["FPP" if start_fpp else "TPP"]
     tf_tpp = carla.Transform(carla.Location(x=-7.0, z=2.9), carla.Rotation(pitch=-12))
-    tf_fpp = carla.Transform(carla.Location(x=0.38, y=-0.34, z=1.24), carla.Rotation(pitch=-3))
+    tf_fpp = carla.Transform(carla.Location(x=0.06, y=-0.36, z=1.22), carla.Rotation(pitch=-6))
     CV_W, CV_H, CV_FOV = 320, 180, 75
-    cam_main = make_cam(W, H, 90, tf_fpp if start_fpp else tf_tpp)
+    cam_main = make_cam(W, H, 96, tf_fpp if start_fpp else tf_tpp)
     cam_comvis = make_cam(CV_W, CV_H, CV_FOV, carla.Transform(carla.Location(x=1.6, z=1.45), carla.Rotation(pitch=-2)))
 
     # High-Density 3D Multi-Channel LiDAR (Vivid Rainbow Point Cloud)
@@ -1023,7 +1023,7 @@ def run_carla_session(cfg):
                 pygame.draw.rect(screen, (255, 255, 255), ((W - 420) // 2, 58, 420, 48), 2, border_radius=8)
                 screen.blit(font.render(f"TUJUAN B TERCAPAI: {dest_name} (Pilih 1-4 / M)", True, (255, 255, 255)), ((W - 420) // 2 + 18, 74))
 
-            # Bottom Telemetry HUD Bar
+            # Bottom Telemetry HUD Bar + LIVE Rotating Steering Wheel Indicator!
             hud = pygame.Surface((W - 28, 42), pygame.SRCALPHA)
             hud.fill((13, 17, 23, 215))
             screen.blit(hud, (14, H - 54))
@@ -1031,6 +1031,18 @@ def run_carla_session(cfg):
                    f"STEER={math.degrees(cmd['steer']):+5.1f}deg | CV={cv_cars}C/{cv_pers}P | "
                    f"LIDAR={'BLK!' if lidar_front_block else 'OK  '} | {'MATLAB->ROS2' if matlab_active else 'LOCAL'}")
             screen.blit(font.render(txt, True, (230, 237, 243)), (26, H - 41))
+            # Live rotating steering-wheel gauge (visually turns with cmd['steer']!)
+            swx, swy, swr = W - 52, H - 33, 17
+            sw_ang = -float(cmd["steer"]) * 3.2  # amplify visually like a real steering wheel rotation
+            pygame.draw.circle(screen, (57, 197, 207), (swx, swy), swr, 3)
+            pygame.draw.circle(screen, (230, 237, 243), (swx, swy), 4)
+            for spoke in (0.0, 2.094, -2.094):
+                sa = sw_ang + spoke
+                pygame.draw.line(screen, (230, 237, 243), (swx, swy),
+                                 (int(swx + math.sin(sa) * (swr - 2)), int(swy - math.cos(sa) * (swr - 2))), 2)
+            # Top red center stripe on wheel rim
+            pygame.draw.circle(screen, (248, 81, 73),
+                               (int(swx + math.sin(sw_ang) * (swr - 1)), int(swy - math.cos(sw_ang) * (swr - 1))), 3)
 
             # Optional FULL-SCREEN GOOGLE-MAPS STYLE NAVIGATION MAP (Press [M] -> click any road to set Destination B!)
             if full_map_open[0]:
