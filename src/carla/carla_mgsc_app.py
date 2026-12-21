@@ -82,18 +82,35 @@ class PaperController:
         self.shield_overrides = 0
 
     def compute(self, ego_speed, heading_err, cross_track_err, obstacles, red_light=False,
-                can_overtake_left=False, can_overtake_right=False, lidar_front_block=False):
+                can_overtake_left=False, can_overtake_right=False, lidar_front_block=False,
+                last_steer=0.0, d_safe_m=7.5, wrong_way=False):
         # obstacles: list of {"rel_x", "rel_y", "kind"} in ego frame (x forward, y right)
-        # Only react to obstacles actually inside our lane corridor (not oncoming/sidewalk!)
-        front_dists = [o["rel_x"] for o in obstacles if 0.8 <= o["rel_x"] <= 18.0 and abs(o["rel_y"]) < 1.55]
-        min_front = min(front_dists) if front_dists else 99.0
-        hb = lidar_front_block or bool(front_dists)
-        rb = (not can_overtake_right) or any(-4.0 <= o["rel_x"] <= 18.0 and 1.6 <= o["rel_y"] <= 5.0 for o in obstacles)
-        lb = (not can_overtake_left) or any(-4.0 <= o["rel_x"] <= 18.0 and -5.0 <= o["rel_y"] <= -1.6 for o in obstacles)
+        # Curvature of predicted direction-of-travel arc (kinematic bicycle, L = 2.85 m)
+        curvature = math.tan(max(-0.45, min(0.45, last_steer))) / 2.85
 
+        def arc_offset(rx):
+            return 0.5 * curvature * rx * rx
+
+        look_front = max(14.0, min(28.0, d_safe_m + 8.0))
+        front_dists = [
+            o["rel_x"] for o in obstacles
+            if 0.8 <= o["rel_x"] <= look_front and abs(o["rel_y"] - arc_offset(o["rel_x"])) < 1.65
+        ]
+        min_front = min(front_dists) if front_dists else 99.0
+        hb = lidar_front_block or wrong_way or bool(front_dists)
+        rb = (not can_overtake_right) or any(
+            -4.0 <= o["rel_x"] <= look_front and 1.65 <= (o["rel_y"] - arc_offset(o["rel_x"])) <= 5.1
+            for o in obstacles
+        )
+        lb = (not can_overtake_left) or any(
+            -4.0 <= o["rel_x"] <= look_front and -5.1 <= (o["rel_y"] - arc_offset(o["rel_x"])) <= -1.65
+            for o in obstacles
+        )
+
+        # Time-to-Collision strictly along the predicted direction-of-travel corridor
         min_ttc = 99.0
         for o in obstacles:
-            if o["rel_x"] > 0.8 and abs(o["rel_y"]) < 1.65 and ego_speed > 0.3:
+            if o["rel_x"] > 0.8 and abs(o["rel_y"] - arc_offset(o["rel_x"])) < 1.7 and ego_speed > 0.3:
                 min_ttc = min(min_ttc, max(0.05, o["rel_x"] - 3.2) / ego_speed)
 
         if self.mode == "rl_shield":
@@ -108,15 +125,16 @@ class PaperController:
                     safe_act = "OVERTAKE_RIGHT"
                 elif not lb:
                     safe_act = "OVERTAKE_LEFT"
-                elif min_front > 8.5 and not lidar_front_block and not red_light:
+                elif min_front > d_safe_m and not lidar_front_block and not red_light and not wrong_way:
                     safe_act = "FOLLOW_ACC"
                 else:
                     safe_act = "BRAKE"
         else:
             rl_act, shield = "FSM_RULE", False
-            safe_act = ("OVERTAKE_RIGHT" if not rb else ("OVERTAKE_LEFT" if not lb else ("FOLLOW_ACC" if min_front > 8.5 else "BRAKE"))) if hb else "CRUISE_HOME"
+            safe_act = ("OVERTAKE_RIGHT" if not rb else ("OVERTAKE_LEFT" if not lb else ("FOLLOW_ACC" if (min_front > d_safe_m and not wrong_way) else "BRAKE"))) if hb else "CRUISE_HOME"
 
-        if red_light or lidar_front_block or (min_ttc < self.ttc_aeb and safe_act not in ("OVERTAKE_RIGHT", "OVERTAKE_LEFT")):
+        # MANDATORY direction-of-travel safety override
+        if red_light or lidar_front_block or wrong_way or (min_ttc < self.ttc_aeb and safe_act not in ("OVERTAKE_RIGHT", "OVERTAKE_LEFT")):
             if safe_act != "BRAKE":
                 shield = True
                 self.shield_overrides += 1
@@ -461,6 +479,8 @@ def run_carla_session(cfg):
     route_idx = [0]
     arrived = [False]
     last_replan = [0.0]
+    last_steer_applied = [0.0]
+    stuck_since = [None]
 
     def world_to_fmap(wx, wy):
         u = (wx - r_min_x) / max(1.0, r_max_x - r_min_x)
@@ -578,12 +598,19 @@ def run_carla_session(cfg):
                 rly = dx_w * s + dy_w * c
                 cross_track_err = rly if rlx > 0 else 0.0
 
-            # Real LiDAR close-obstacle safety shield (prevents hitting trees, poles, walls!)
+            # Mandatory Direction-of-Travel Safety Envelope (swept curved path + stopping distance!)
+            d_safe_m = max(5.5, 2.5 + speed * 0.8 + (speed * speed) / (2.0 * 6.5))
+            wrong_way = abs(heading_err) > 1.35  # > ~77 deg mismatch vs planned travel direction
+            curv_arc = math.tan(max(-0.45, min(0.45, last_steer_applied[0]))) / 2.85
             lidar_front_block = False
+            lidar_arc_hits = 0
             if latest_lidar[0] is not None and len(latest_lidar[0]) > 0:
                 lp = latest_lidar[0]
-                front_hits = (lp[:, 0] > 1.2) & (lp[:, 0] < 7.5) & (np.abs(lp[:, 1]) < 1.2) & (lp[:, 2] > -1.3) & (lp[:, 2] < 1.0)
-                if int(np.sum(front_hits)) >= 12:
+                in_x = (lp[:, 0] > 1.2) & (lp[:, 0] < d_safe_m)
+                y_arc = 0.5 * curv_arc * (lp[:, 0] ** 2)
+                front_hits = in_x & (np.abs(lp[:, 1] - y_arc) < 1.25) & (lp[:, 2] > -1.3) & (lp[:, 2] < 1.1)
+                lidar_arc_hits = int(np.sum(front_hits))
+                if lidar_arc_hits >= 12:
                     lidar_front_block = True
 
             # Gather nearby vehicles AND pedestrians
@@ -618,16 +645,30 @@ def run_carla_session(cfg):
             all_obs = obstacles + pedestrians
             red_light = ego.is_at_traffic_light() and ego.get_traffic_light_state() == carla.TrafficLightState.Red
 
-            # Compute Paper-Grounded Waypoint Stanley + Safe RL/CBF + LiDAR Shield Control
+            # Compute Paper-Grounded Waypoint Stanley + Safe RL/CBF + Direction-of-Travel Safety Shield
             cmd = ctrl.compute(
                 speed, heading_err, cross_track_err, all_obs,
                 red_light=(red_light or arrived[0]),
                 can_overtake_left=can_left,
                 can_overtake_right=can_right,
                 lidar_front_block=lidar_front_block,
+                last_steer=last_steer_applied[0],
+                d_safe_m=d_safe_m,
+                wrong_way=wrong_way,
             )
             if arrived[0]:
                 cmd["state"] = "ARRIVED_B"
+            last_steer_applied[0] = float(cmd["steer"])
+
+            # Dynamic stuck recovery: re-plan route if jammed (not red light / not arrived) > 4.5 s
+            if not arrived[0] and not red_light and speed < 0.35:
+                if stuck_since[0] is None:
+                    stuck_since[0] = now
+                elif (now - stuck_since[0] > 4.5) and (now - last_replan[0] > 4.5):
+                    route_dirty[0] = True
+                    stuck_since[0] = None
+            else:
+                stuck_since[0] = None
 
             # Destination already computed above; build ComVis detection list for ROS 2 -> MATLAB
             comvis_boxes = []
@@ -663,6 +704,10 @@ def run_carla_session(cfg):
                             "comvis": {"cars": cv_cars, "persons": cv_pers, "red_light": bool(red_light), "detections": comvis_boxes[:12]},
                             "safety": {
                                 "lidar_front_block": bool(lidar_front_block),
+                                "lidar_arc_hits": lidar_arc_hits,
+                                "d_safe_m": round(d_safe_m, 2),
+                                "wrong_way": bool(wrong_way),
+                                "steer_arc_deg": round(math.degrees(last_steer_applied[0]), 2),
                                 "shield": bool(cmd["shield"]),
                                 "min_ttc": cmd["min_ttc"],
                                 "can_left": bool(can_left),
@@ -735,6 +780,16 @@ def run_carla_session(cfg):
                 arr[sx + 1, sy] = cols
                 arr[sx, sy + 1] = cols
                 del arr
+            # Draw curved direction-of-travel safety corridor directly on LiDAR 3D PiP!
+            arc_col = (248, 81, 73) if (lidar_front_block or wrong_way) else (63, 185, 80)
+            left_pts, right_pts = [], []
+            for d_x in range(2, int(d_safe_m) + 1, 2):
+                yc = 0.5 * curv_arc * (d_x ** 2)
+                left_pts.append((int(lcx + (yc - 1.25) * 3.1), int(lcy - d_x * 3.1)))
+                right_pts.append((int(lcx + (yc + 1.25) * 3.1), int(lcy - d_x * 3.1)))
+            if len(left_pts) >= 2:
+                pygame.draw.lines(lidar_surf, arc_col, False, left_pts, 2)
+                pygame.draw.lines(lidar_surf, arc_col, False, right_pts, 2)
             pygame.draw.circle(lidar_surf, (255, 255, 255), (lcx, lcy), 4)
             screen.blit(lidar_surf, lidar_rect.topleft)
             pygame.draw.rect(screen, (57, 197, 207), lidar_rect, 2)

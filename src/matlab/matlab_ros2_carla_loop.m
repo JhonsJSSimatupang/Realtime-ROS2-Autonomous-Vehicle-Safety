@@ -127,31 +127,42 @@ while ishandle(fig)
         if isfield(p.safety, 'can_left'), canL = logical(p.safety.can_left); end
         if isfield(p.safety, 'can_right'), canR = logical(p.safety.can_right); end
     end
+    dSafeM = max(5.5, 2.5 + spd * 0.8 + (spd * spd) / (2.0 * 6.5));
+    wrongWay = abs(hErr) > 1.35;
+    curvArc = 0.0;
+    if isfield(p, 'safety')
+        if isfield(p.safety, 'd_safe_m'), dSafeM = double(p.safety.d_safe_m); end
+        if isfield(p.safety, 'wrong_way'), wrongWay = logical(p.safety.wrong_way); end
+        if isfield(p.safety, 'steer_arc_deg'), curvArc = tan(max(-0.45, min(0.45, double(p.safety.steer_arc_deg) * pi / 180.0))) / 2.85; end
+    end
     if isfield(p, 'destination')
         if isfield(p.destination, 'name'), destName = char(p.destination.name); end
         if isfield(p.destination, 'dist_m'), destDist = double(p.destination.dist_m); end
     end
 
-    % Analyze obstacles in Ego frame (respecting real adjacent drivable lanes!)
-    hb = double(lidarBlk); rb = double(~canR); lb = double(~canL); minTTC = 99.0; minFront = 99.0;
+    % Analyze obstacles strictly along the curved direction-of-travel corridor!
+    lookFront = max(14.0, min(28.0, dSafeM + 8.0));
+    hb = double(lidarBlk || wrongWay); rb = double(~canR); lb = double(~canL); minTTC = 99.0; minFront = 99.0;
     if isfield(p, 'obstacles') && ~isempty(p.obstacles)
         obs = p.obstacles;
         for k = 1:length(obs)
             rx = double(obs(k).rel_x);
             ry = double(obs(k).rel_y);
-            if rx >= 0.8 && rx <= 18.0 && abs(ry) < 1.55
+            yArc = 0.5 * curvArc * rx * rx;
+            dyArc = ry - yArc;
+            if rx >= 0.8 && rx <= lookFront && abs(dyArc) < 1.65
                 hb = 1;
                 minFront = min(minFront, rx);
             end
-            if rx >= -4.0 && rx <= 18.0 && ry >= 1.6 && ry <= 5.0, rb = 1; end
-            if rx >= -4.0 && rx <= 18.0 && ry <= -1.6 && ry >= -5.0, lb = 1; end
-            if rx > 0.8 && abs(ry) < 1.65 && spd > 0.3
+            if rx >= -4.0 && rx <= lookFront && dyArc >= 1.65 && dyArc <= 5.1, rb = 1; end
+            if rx >= -4.0 && rx <= lookFront && dyArc <= -1.65 && dyArc >= -5.1, lb = 1; end
+            if rx > 0.8 && abs(dyArc) < 1.7 && spd > 0.3
                 minTTC = min(minTTC, max(0.05, rx - 3.2) / spd);
             end
         end
     end
 
-    % Safe RL (Q-Table) + CBF/TTC + LiDAR Safety Shield (with Adaptive Cruise Follow!)
+    % Safe RL (Q-Table) + CBF/TTC + Direction-of-Travel Safety Shield (with Adaptive Cruise Follow!)
     sIdx = hb*8 + rb*4 + lb*2 + 1;
     [~, bestA] = max(Q(sIdx+1, :));
     rlAct = ACTIONS{bestA};
@@ -161,13 +172,13 @@ while ishandle(fig)
         shield = true;
         if ~rb, safeAct = 'OVERTAKE_RIGHT';
         elseif ~lb, safeAct = 'OVERTAKE_LEFT';
-        elseif minFront > 8.5 && ~lidarBlk && ~redLight
+        elseif minFront > dSafeM && ~lidarBlk && ~redLight && ~wrongWay
             safeAct = 'FOLLOW_ACC';
         else
             safeAct = 'BRAKE';
         end
     end
-    if redLight || lidarBlk || (minTTC < ttcAeb && ~strcmp(safeAct, 'OVERTAKE_RIGHT') && ~strcmp(safeAct, 'OVERTAKE_LEFT'))
+    if redLight || lidarBlk || wrongWay || (minTTC < ttcAeb && ~strcmp(safeAct, 'OVERTAKE_RIGHT') && ~strcmp(safeAct, 'OVERTAKE_LEFT'))
         if ~strcmp(safeAct, 'BRAKE'), shield = true; end
         safeAct = 'BRAKE';
     end
