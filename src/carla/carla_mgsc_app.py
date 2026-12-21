@@ -332,8 +332,14 @@ def run_carla_session(cfg):
         except Exception:
             pass
 
-    # Spawn Ego Vehicle (Tesla Model 3)
-    ego_bp = bp_lib.filter("vehicle.tesla.model3")[0]
+    # Spawn Custom-Configured Ego Vehicle (selectable blueprint & RGB livery color!)
+    veh_bp_name = cfg.get("vehicle") or "vehicle.tesla.model3"
+    matches = bp_lib.filter(veh_bp_name)
+    ego_bp = matches[0] if matches else bp_lib.filter("vehicle.tesla.model3")[0]
+    if ego_bp.has_attribute("color") and cfg.get("color"):
+        ego_bp.set_attribute("color", cfg["color"])
+    if ego_bp.has_attribute("role_name"):
+        ego_bp.set_attribute("role_name", "hero")
     spawn_points = cmap.get_spawn_points()
     ego = None
     for sp in spawn_points[:25]:
@@ -1155,7 +1161,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--autostart", action="store_true", help="Langsung masuk HUD CARLA tanpa menu")
     ap.add_argument("--town", default="Town10HD_Opt")
-    ap.add_argument("--weather", default="ClearNoon")
+    ap.add_argument("--weather", default="ClearSunset")
+    ap.add_argument("--vehicle", default="vehicle.tesla.model3", help="Blueprint mobil (mis. vehicle.audi.etron, vehicle.mercedes.coupe)")
+    ap.add_argument("--color", default="12,180,255", help="Warna bodi RGB custom (mis. 12,180,255)")
     ap.add_argument("--mode", default="rl_shield")
     ap.add_argument("--speed", type=float, default=9.0)
     ap.add_argument("--latency-ms", type=float, default=50.0)
@@ -1168,6 +1176,7 @@ if __name__ == "__main__":
         run_carla_session({
             "ros_host": "127.0.0.1", "tx_port": 9100, "rx_port": 9002,
             "town": args.town, "weather": args.weather, "mode": args.mode,
+            "vehicle": args.vehicle, "color": args.color,
             "speed": args.speed, "latency_ms": args.latency_ms, "noise_m": args.noise_m,
             "record_mp4": args.record_mp4, "duration_sec": args.duration_sec, "tour": args.tour,
         })

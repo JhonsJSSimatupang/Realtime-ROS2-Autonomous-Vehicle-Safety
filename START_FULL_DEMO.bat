@@ -16,11 +16,12 @@ if not defined CARLA_EXE set CARLA_EXE=G:\CARLA_0.9.15\WindowsNoEditor\CarlaUE4.
 set MATLAB_DIR=%ROOT%\src\matlab
 set MATLAB_DIR_SLASH=%MATLAB_DIR:\=/%
 
-echo [1/4] Menjalankan CARLA 0.9.15 Server (Low quality, Town10HD_Opt)...
+if not defined CARLA_QUALITY set CARLA_QUALITY=Epic
+echo [1/4] Menjalankan CARLA 0.9.15 Server (%CARLA_QUALITY% quality, 1280x720, Town10HD_Opt)...
 if exist "%CARLA_EXE%" (
     tasklist /FI "IMAGENAME eq CarlaUE4-Win64-Shipping.exe" 2>NUL | find /I "CarlaUE4-Win64-Shipping.exe" >NUL
     if errorlevel 1 (
-        start "" "%CARLA_EXE%" -windowed -ResX=960 -ResY=540 -quality-level=Low
+        start "" "%CARLA_EXE%" -windowed -ResX=1280 -ResY=720 -quality-level=%CARLA_QUALITY%
     )
 ) else (
     echo [WARN] CARLA tidak ditemukan di %CARLA_EXE% - set env var CARLA_EXE atau buka manual.
@@ -42,5 +43,5 @@ echo Menunggu CARLA server siap di port 2000...
 timeout /t 18 /nobreak >nul
 
 echo [4/4] Menjalankan CARLA HUD (LiDAR 360 + ComVis + GTA Radar [M] + FPP [V] + A* Route)...
-start "CARLA HUD" "%PY37%" "%ROOT%\src\carla\carla_mgsc_app.py" --autostart --town Town10HD_Opt
+start "CARLA HUD" "%PY37%" "%ROOT%\src\carla\carla_mgsc_app.py" --autostart --town Town10HD_Opt --weather ClearSunset --vehicle vehicle.tesla.model3 --color 12,180,255
 echo [OK] Seluruh sistem sudah diluncurkan!
