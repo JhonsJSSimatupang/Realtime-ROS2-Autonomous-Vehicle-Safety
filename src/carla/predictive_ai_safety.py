@@ -37,12 +37,12 @@ class PredictiveAISafetyShield:
         if lidar_front_block:
             return 90.0, "LIDAR_CORRIDOR_BLK"
 
-        # Legal boundary penalty if maneuver tries to push left into double-yellow
-        if left_solid and steer < -0.14:
-            risk = max(risk, 75.0)
+        # Legal boundary caution if maneuver leans toward double-yellow or curb (PRE_SLOW, not dead-stop freeze!)
+        if left_solid and steer < -0.18:
+            risk = max(risk, 62.0)
             primary_cause = "HOLD_DOUBLE_YELLOW"
-        if right_solid and steer > 0.14 and not can_right:
-            risk = max(risk, 72.0)
+        if right_solid and steer > 0.22 and not can_right:
+            risk = max(risk, 56.0)
             primary_cause = "HOLD_CURB_EDGE"
 
         for t in self.HORIZONS:

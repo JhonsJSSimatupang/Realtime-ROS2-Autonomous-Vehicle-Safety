@@ -949,7 +949,9 @@ def run_carla_session(cfg):
                     d_end_ar = max(6.0, min(26.0, float(cmd.get("ai_d_safe", d_safe_m))))
                     z_rd = ez + 0.12
                     l_2d, r_2d = [], []
-                    for step_x in range(3, int(d_end_ar) + 1, 2):
+                    # In FPP, start AR corridor at 6m so it projects onto the road ahead (NOT on top of the dashboard!)
+                    start_ar = 6 if cam_mode[0] == "FPP" else 3
+                    for step_x in range(start_ar, max(start_ar + 4, int(d_end_ar)) + 1, 2):
                         yc_a = 0.5 * curv_arc * (step_x ** 2)
                         cx_w = ex + fv_w.x * step_x + rv_w.x * yc_a
                         cy_w = ey + fv_w.y * step_x + rv_w.y * yc_a
@@ -1217,8 +1219,8 @@ def run_carla_session(cfg):
                 for dx_m in range(2, 26, 2):
                     yc_m = 0.5 * curv_arc * (dx_m ** 2)
                     t_m = dx_m / 28.0
-                    sx_m = int(mx_c + yc_m * (22.0 - 15.0 * t_m))
-                    sy_m = int(mw_rect.h - 14 - (mw_rect.h - h_y - 14) * t_m)
+                    sx_m = max(14, min(mw_rect.w - 14, int(mx_c + yc_m * (22.0 - 15.0 * t_m))))
+                    sy_m = max(h_y + 4, min(mw_rect.h - 14, int(mw_rect.h - 14 - (mw_rect.h - h_y - 14) * t_m)))
                     arc_pts_mw.append((sx_m, sy_m))
                 if len(arc_pts_mw) >= 2:
                     pygame.draw.lines(mw_surf, p_arc_col, False, arc_pts_mw, 3)
