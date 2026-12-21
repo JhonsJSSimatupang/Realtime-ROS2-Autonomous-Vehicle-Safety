@@ -747,7 +747,10 @@ def run_carla_session(cfg):
                 route_dirty[0] = False
                 last_replan[0] = now
 
-            if dest_dist < 5.0:
+            # Only declare arrived once close to B AND NOT parked inside a traffic junction!
+            wp_now_j = cmap.get_waypoint(etf.location, project_to_road=True, lane_type=carla.LaneType.Driving)
+            in_junction = bool(wp_now_j is not None and wp_now_j.is_junction)
+            if dest_dist < 5.0 and not in_junction:
                 arrived[0] = True
 
             # Advance along planned A* route waypoints so Ego turns toward B at intersections!
@@ -878,18 +881,33 @@ def run_carla_session(cfg):
             else:
                 red_since[0] = None
 
-            # Smart AI Curbside Auto-Park: tuck cleanly along the inner right edge of the lane (parallel to curb!)
+            # TRUE Autonomous Curbside Parking: merge into RIGHTMOST driving lane & tuck beside curb (never inside junction!)
             curb_pocket_blocked = any(
-                -1.0 <= o["rel_x"] <= 12.0 and 0.85 <= o["rel_y"] <= 3.8 for o in all_obs
+                -1.5 <= o["rel_x"] <= 12.0 and 1.1 <= o["rel_y"] <= 4.5 for o in all_obs
             )
-            parking_curb = (not arrived[0]) and (not reverse_mode[0]) and (4.5 <= dest_dist < 18.0) and (not red_light)
-            if parking_curb and not curb_pocket_blocked and wp is not None:
-                # Stay cleanly inside the lane beside the right white edge line (never climb curb!)
-                curb_tuck = max(0.55, min(0.95, wp.lane_width * 0.5 - 1.0))
-                cross_track_err += curb_tuck
-            elif parking_curb and curb_pocket_blocked:
-                # Curb occupied by parked car -> hold straight & aligned parallel with lane!
-                cross_track_err = cross_track_err * 0.5
+            parking_curb = (not arrived[0]) and (not reverse_mode[0]) and (dest_dist < 28.0) and (not red_light)
+            rightmost_wp = wp
+            has_right_lane_to_merge = False
+            if wp is not None and parking_curb:
+                # Walk to the rightmost same-direction driving lane
+                cur_r = wp
+                for _ in range(3):
+                    nxt_r = cur_r.get_right_lane()
+                    if nxt_r is not None and nxt_r.lane_type == carla.LaneType.Driving and (nxt_r.lane_id * cur_r.lane_id > 0):
+                        cur_r = nxt_r
+                    else:
+                        break
+                rightmost_wp = cur_r
+                has_right_lane_to_merge = (rightmost_wp.lane_id != wp.lane_id)
+                if not curb_pocket_blocked:
+                    rv_p = etf.get_right_vector()
+                    rl = rightmost_wp.transform.location
+                    # Exact signed lateral distance to rightmost lane center + gentle curb tuck beside white edge line
+                    lat_to_rightmost = (rl.x - ex) * rv_p.x + (rl.y - ey) * rv_p.y
+                    curb_tuck = max(0.45, min(0.85, rightmost_wp.lane_width * 0.5 - 1.05))
+                    cross_track_err = lat_to_rightmost + curb_tuck
+                else:
+                    cross_track_err = cross_track_err * 0.5
 
             # Compute Paper-Grounded Waypoint Stanley + Safe RL/CBF + Predictive Causal AI Safety Shield (PC-Shield)
             cmd = ctrl.compute(
@@ -928,8 +946,15 @@ def run_carla_session(cfg):
                 if red_light and speed < 0.8 and cmd["state"] == "BRAKE":
                     cmd["state"] = "RED_LIGHT"
                 elif parking_curb and cmd["brake"] < 0.7:
-                    cmd["state"] = "WAIT_SLOT" if curb_pocket_blocked else "PARKING_CURB"
-                    cmd["throttle"] = min(cmd["throttle"], 0.22)
+                    if in_junction:
+                        cmd["state"] = "EXIT_JUNC"
+                        cmd["throttle"] = min(cmd["throttle"], 0.30)
+                    elif has_right_lane_to_merge and not curb_pocket_blocked:
+                        cmd["state"] = "MERGE_CURB"
+                        cmd["throttle"] = min(cmd["throttle"], 0.28)
+                    else:
+                        cmd["state"] = "WAIT_SLOT" if curb_pocket_blocked else "PARKING_CURB"
+                        cmd["throttle"] = min(cmd["throttle"], 0.22)
             if reverse_mode[0]:
                 # Smart AI Reverse: safely back up using Rear ComVis + 3D LiDAR (catches static props & walls!)
                 r_obj_blk = any(math.hypot(o["rel_x"], o["rel_y"]) < 3.5 for o in all_obs if o["rel_x"] < -0.5 and abs(o["rel_y"]) < 3.2)
