@@ -562,7 +562,7 @@ def main():
                     d_v = math.hypot(dx, dy)
                     if d_v <= 45.0:
                         rx_l, ry_l = dx * c - dy * s, dx * s + dy * c
-                        obs.append({"id": str(v.id), "rel_x": rx_l, "rel_y": ry_l, "kind": "CAR"})
+                        obs.append({"id": str(v.id), "y": round(vl.y, 2), "rel_x": rx_l, "rel_y": ry_l, "kind": "CAR"})
                         if 1.5 < rx_l < 35.0 and abs(ry_l) < 8.0:
                             cv_c += 1
                 for w in world.get_actors().filter("walker.pedestrian.*"):
@@ -570,7 +570,7 @@ def main():
                     dx, dy = wl.x - ex, wl.y - ey
                     if math.hypot(dx, dy) <= 40.0:
                         rx_l, ry_l = dx * c - dy * s, dx * s + dy * c
-                        obs.append({"id": str(w.id), "rel_x": rx_l, "rel_y": ry_l, "kind": "PERSON"})
+                        obs.append({"id": str(w.id), "y": round(wl.y, 2), "rel_x": rx_l, "rel_y": ry_l, "kind": "PERSON"})
                         if 1.5 < rx_l < 30.0 and abs(ry_l) < 8.0:
                             cv_p += 1
 
