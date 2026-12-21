@@ -850,6 +850,73 @@ def run_carla_session(cfg):
             # Publish LIVE CARLA + ComVis + Safety + Destination to ROS 2 Broker (:9100) -> MATLAB (:9105)
             seq += 1
             if seq % 2 == 0:
+                # --- 3D HOLOGRAPHIC AR AI SAFETY VISUALIZATION DIRECTLY INSIDE UE4 / CARLA ---
+                try:
+                    ai_r_dbg = float(cmd.get("ai_risk", 0.0))
+                    if ai_r_dbg >= 70.0 or lidar_front_block or wrong_way:
+                        c_main = carla.Color(248, 60, 60)
+                    elif ai_r_dbg >= 35.0:
+                        c_main = carla.Color(255, 190, 40)
+                    else:
+                        c_main = carla.Color(40, 235, 120)
+                    fv_w = etf.get_forward_vector()
+                    rv_w = etf.get_right_vector()
+                    d_end = max(6.0, min(28.0, float(cmd.get("ai_d_safe", d_safe_m))))
+                    z_road = ez + 0.18
+                    prev_l = prev_r = None
+                    lt_dbg = 0.16
+                    for step_x in range(2, int(d_end) + 1, 2):
+                        yc_d = 0.5 * curv_arc * (step_x ** 2)
+                        cx_w = ex + fv_w.x * step_x + rv_w.x * yc_d
+                        cy_w = ey + fv_w.y * step_x + rv_w.y * yc_d
+                        pl = carla.Location(x=cx_w - rv_w.x * 1.15, y=cy_w - rv_w.y * 1.15, z=z_road)
+                        pr = carla.Location(x=cx_w + rv_w.x * 1.15, y=cy_w + rv_w.y * 1.15, z=z_road)
+                        if prev_l is not None:
+                            world.debug.draw_line(prev_l, pl, thickness=0.07, color=c_main, life_time=lt_dbg)
+                            world.debug.draw_line(prev_r, pr, thickness=0.07, color=c_main, life_time=lt_dbg)
+                        prev_l, prev_r = pl, pr
+                    # Dynamic Stopping-Distance Gate Bar at d_safe_m ahead
+                    if prev_l is not None:
+                        world.debug.draw_line(prev_l, prev_r, thickness=0.14, color=c_main, life_time=lt_dbg)
+                        world.debug.draw_string(
+                            carla.Location(x=(prev_l.x + prev_r.x) * 0.5, y=(prev_l.y + prev_r.y) * 0.5, z=z_road + 0.6),
+                            f"d_safe {d_end:.1f}m | RISK {ai_r_dbg:.0f}", color=c_main, life_time=lt_dbg
+                        )
+                    # Counterfactual Ghost Evasion Arc (cyan) when EVADE_RIGHT is legal & risk elevated
+                    if can_right and not right_solid and ai_r_dbg >= 35.0:
+                        c_ghost = carla.Color(40, 210, 255)
+                        curv_g = math.tan(min(0.36, last_steer_applied[0] + 0.16)) / 2.85
+                        pg_prev = None
+                        for step_x in range(2, 16, 2):
+                            yg = 0.5 * curv_g * (step_x ** 2)
+                            pg = carla.Location(x=ex + fv_w.x * step_x + rv_w.x * yg,
+                                                y=ey + fv_w.y * step_x + rv_w.y * yg, z=z_road + 0.08)
+                            if pg_prev is not None:
+                                world.debug.draw_line(pg_prev, pg, thickness=0.08, color=c_ghost, life_time=lt_dbg)
+                            pg_prev = pg
+                    # 3D Pedestrian Behavioral Uncertainty Cones (amber rings on ground)
+                    c_ped = carla.Color(255, 185, 30)
+                    for p_o in pedestrians[:8]:
+                        if p_o["dist"] <= 28.0:
+                            r_cone = 1.45
+                            pts_c = [
+                                carla.Location(x=p_o["wx"] + math.cos(a) * r_cone, y=p_o["wy"] + math.sin(a) * r_cone, z=p_o["wz"] - 0.75)
+                                for a in (0.0, 0.785, 1.571, 2.356, 3.142, 3.927, 4.712, 5.498, 6.283)
+                            ]
+                            for k_c in range(8):
+                                world.debug.draw_line(pts_c[k_c], pts_c[k_c + 1], thickness=0.07, color=c_ped, life_time=lt_dbg)
+                            world.debug.draw_string(carla.Location(x=p_o["wx"], y=p_o["wy"], z=p_o["wz"] + 0.9),
+                                                    f"PED CONE {p_o['dist']:.0f}m", color=c_ped, life_time=lt_dbg)
+                    # 3D Risk Bounding Box around closest nearby vehicle (< 28m)
+                    near_cars = sorted([o for o in obstacles if o["dist"] <= 28.0 and o["rel_x"] > 0.5], key=lambda x: x["dist"])
+                    for co in near_cars[:2]:
+                        cb = carla.Color(255, 75, 75) if co["dist"] < d_end else carla.Color(60, 220, 130)
+                        world.debug.draw_box(
+                            carla.BoundingBox(carla.Location(x=co["wx"], y=co["wy"], z=co["wz"]), carla.Vector3D(2.3, 1.05, 0.85)),
+                            carla.Rotation(yaw=etf.rotation.yaw), thickness=0.08, color=cb, life_time=lt_dbg
+                        )
+                except Exception:
+                    pass
                 try:
                     tx.sendto(json.dumps({
                         "topic": "/ego/state",
