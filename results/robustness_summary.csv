@@ -1,0 +1,10 @@
+scenario,latency_cfg_ms,drop_cfg_pct,avg_latency_ms,avg_response_ms,dropped_packets,min_clearance_m,collisions,safe_rate_pct,shield_overrides,status
+Baseline (0ms),0.0,0.0,0.0,0.0,0,3.11,0,100.0,0,PASS
+Sensor Noise (0.25m),50.0,0.0,50.0,50.0,0,3.1,0,100.0,0,PASS
+Latency 50ms,50.0,0.0,50.0,50.0,0,3.1,0,100.0,0,PASS
+Latency 150ms,150.0,0.0,150.0,151.6,0,3.09,0,100.0,0,PASS
+Latency 250ms,250.0,0.0,250.0,250.0,0,3.08,0,100.0,0,PASS
+Dropout 10%,50.0,10.0,50.0,51.1,37,3.1,0,100.0,0,PASS
+Dropout 20%,50.0,20.0,50.0,52.1,80,3.1,0,100.0,0,PASS
+Irregular Jitter 80±60,80.0,5.0,80.3,99.7,27,3.09,0,100.0,0,PASS
+ROS2 Burst Drop (1.0s),50.0,0.0,50.0,50.0,21,2.96,0,100.0,0,PASS

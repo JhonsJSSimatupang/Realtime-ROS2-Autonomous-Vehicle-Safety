@@ -160,16 +160,27 @@ ros2 launch ca_bridge ca_system.launch.py
 
 ---
 
-## 📊 Hasil Benchmark Terverifikasi
+## 📊 Hasil Benchmark & Robustness Terverifikasi
 
-| Skenario | Min Clearance | Safe Rate | Hasil |
-|---|---:|---:|---|
-| Baseline (0 ms) | `3.01 m` | `100%` | ✅ Pass |
-| Sensor Noise | `3.01 m` | `100%` | ✅ Pass |
-| High Latency (`250 ms`) | `2.98 m` | `100%` | ✅ Pass |
-| Safe RL + CBF/TTC Shield @ `250 ms` | `2.73 m` (avg) | **`100.0%`** | ✅ Pass |
+| Skenario (`results/robustness_summary.csv`) | Avg Latency | Avg Response | Dropped Pkts | Min Clearance | Safe Rate | Hasil |
+|---|---:|---:|---:|---:|---:|---|
+| Baseline (`0 ms`) | `0.0 ms` | `0.0 ms` | `0` | `3.11 m` | **`100.0%`** | ✅ Pass |
+| Sensor Noise (`0.25 m`) | `50.0 ms` | `50.0 ms` | `0` | `3.10 m` | **`100.0%`** | ✅ Pass |
+| Latency `50 ms` / `150 ms` / `250 ms` | `50–250 ms` | `50–250 ms` | `0` | `3.08–3.10 m` | **`100.0%`** | ✅ Pass |
+| Data Dropout `10%` / `20%` | `50.0 ms` | `51.1–52.1 ms` | `37 / 80` | `3.10 m` | **`100.0%`** | ✅ Pass |
+| Irregular Jitter (`80 ± 60 ms`) | `80.3 ms` | `99.7 ms` | `27` | `3.09 m` | **`100.0%`** | ✅ Pass |
+| ROS 2 Burst Drop (`1.0 s`) | `50.0 ms` | `50.0 ms` | `21` | `2.96 m` | **`100.0%`** | ✅ Pass |
 
-Lihat grafik di `results/`: `overtake_benchmark.png`, `rl_safety_shield_results.png`, `simulink_block_diagram.png`, `matlab_live_dashboard_snapshot.png`.
+- **CSV Logs:** [`results/robustness_logs.csv`](results/robustness_logs.csv) (`4,320 rows`), [`results/robustness_summary.csv`](results/robustness_summary.csv)
+- **Grafik:** `robustness_latency_dropout_chart.png`, `overtake_benchmark.png`, `rl_safety_shield_results.png`, `simulink_block_diagram.png`, `jury_comparison_chart.png`
+- **Catatan Kompatibilitas MATLAB:** Model `.slx` dibangun di `R2025b` dan *forward-compatible* ke `R2026+` / `R2027+`. Jika juri memakai MATLAB **lebih lama dari `R2025b`**, jalankan `src/matlab/build_simulink_model.m` untuk membangun ulang `.slx` secara otomatis.
+
+## 📑 Dokumentasi Engineering Formal
+
+- **[System Requirements Specification (SRS) & Component Requirements](docs/SRS_AND_COMPONENT_REQUIREMENTS.md)**
+- **[ROS 2 Interface Specification](docs/ROS2_INTERFACE_SPEC.md)**
+- **[Test Plan & Verification and Validation (V&V) Report](docs/TEST_PLAN_AND_VERIFICATION_REPORT.md)**
+- **[Control System Architecture & 6 Paper References](docs/CONTROL_SYSTEM_ARCHITECTURE.md)**
 
 ---
 
