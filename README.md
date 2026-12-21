@@ -36,28 +36,39 @@ Real-world autonomous driving systems must maintain safety under **sensor noise,
 
 ---
 
-## Live Demo Screenshots & Visual Gallery
+## Live Demo Screenshots & HD Visual Gallery (12 Images)
 
-### 1. Live CARLA `FPP` + Real-Time MATLAB Control Visualizer
+### 1. HD Closed-Loop System Architecture Diagram
+![HD Closed-Loop System Architecture](results/system_architecture_hd.png)
+
+### 2. HD Perception, Sensor Fusion, Safety Shield & Control Pipeline
+![HD Control Pipeline](results/control_pipeline_hd.png)
+
+### 3. Live CARLA `FPP` + Real-Time MATLAB Control Visualizer
 *Driver steering-wheel `FPP` view (`7.6 m/s`), 360° rainbow LiDAR (`5,416 pts`), GTA radar with pink A\* route, alongside real-time Ego Trajectory `(X,Y)`, Speed, Stanley Steer, Safety Shield, and ComVis telemetry.*
 ![CARLA FPP and Live MATLAB Visualizer](results/carla_fpp_matlab_live.png)
 
-### 2. Live CARLA `FPP` + Full 3-Terminal ROS 2 Stack (0 Errors)
+### 4. Live CARLA `FPP` + Full 3-Terminal ROS 2 Stack (0 Errors)
 *Same live Ego vehicle with all 3 ROS 2 terminals scrolling in real time: **Broker (`:9100`, green)**, **Publisher (`:9101`, cyan)**, and **Subscriber (`:9102`, yellow)**.*
 ![CARLA FPP and 3 Scrolling ROS 2 Terminals](results/carla_fpp_ros2_live.png)
 
-### 3. Simulink Block Diagram (`LiDAR + ComVis → Sensor Fusion → Safety Shield → Stanley → Delay z⁻¹`)
+### 5. Live CARLA `TPP` Multi-Class Perception & Intersection Views
+| Intersection View (`14,572 pts` LiDAR + GTA Radar + ComVis) | Smooth Cruise (`CV=4C/3P`, `LIDAR=OK`) |
+|---|---|
+| ![CARLA TPP Intersection](results/carla_tpp_intersection_hd.jpg) | ![CARLA TPP ComVis](results/carla_tpp_comvis_hd.jpg) |
+
+### 6. Simulink Block Diagram (`LiDAR + ComVis → Sensor Fusion → Safety Shield → Stanley → Delay z⁻¹`)
 ![Simulink Block Diagram](results/simulink_block_diagram.png)
 
-### 4. ROS 2 Robustness Suite (Baseline, Noise, Latency, Dropout, Jitter, `1.0 s` Burst Outage)
+### 7. ROS 2 Robustness Suite (Baseline, Noise, Latency, Dropout, Jitter, `1.0 s` Burst Outage)
 ![Robustness Latency Dropout Chart](results/robustness_latency_dropout_chart.png)
 
-### 5. Overtake Benchmarks & Safe RL Safety Shield
+### 8. Overtake Benchmarks & Safe RL Safety Shield
 | Overtake Trajectory Benchmark (`0 / Noise / 250 ms`) | Safe RL + CBF/TTC Safety Shield Results |
 |---|---|
 | ![Overtake Benchmark](results/overtake_benchmark.png) | ![Safe RL Results](results/rl_safety_shield_results.png) |
 
-### 6. MATLAB 5-Panel Live Dashboard & Jury Comparison Chart
+### 9. MATLAB 5-Panel Live Dashboard & Jury Comparison Chart
 | MATLAB 5-Panel Live Control Dashboard | Jury Comparison Chart |
 |---|---|
 | ![MATLAB Live Dashboard](results/matlab_live_dashboard_snapshot.png) | ![Jury Comparison Chart](results/jury_comparison_chart.png) |
