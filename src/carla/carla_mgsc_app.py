@@ -310,17 +310,30 @@ def run_carla_session(cfg):
             return pygame.sndarray.make_sound(np.column_stack((mono, mono)))
 
         sr = 22050
-        # Seamless soft EV/engine hum loop (low harmonic drone)
-        t_eng = np.linspace(0.0, 0.5, int(sr * 0.5), endpoint=False)
-        w_eng = (0.55 * np.sin(2 * np.pi * 84.0 * t_eng) + 0.30 * np.sin(2 * np.pi * 168.0 * t_eng) + 0.15 * np.sin(2 * np.pi * 252.0 * t_eng))
-        mono_eng = (w_eng * 0.12 * 32767.0).astype(np.int16)
+        # Natural muted cabin road-roll + gentle filtered 4-cyl pulse (no weird sci-fi sine drone!)
+        t_eng = np.linspace(0.0, 1.0, sr, endpoint=False)
+        rng_a = np.random.default_rng(7)
+        noise_raw = rng_a.standard_normal(sr)
+        # Moving-average low-pass filter for warm asphalt/tire roll
+        kernel = np.ones(48) / 48.0
+        road_roll = np.convolve(noise_raw, kernel, mode="same")
+        road_roll = road_roll / max(1e-6, np.max(np.abs(road_roll)))
+        pulse = np.tanh(1.8 * np.sin(2.0 * np.pi * 42.0 * t_eng)) * 0.18
+        w_eng = road_roll * 0.55 + pulse
+        # Crossfade loop edges so playback is completely seamless
+        fade = 1000
+        ramp = np.linspace(0.0, 1.0, fade)
+        w_eng[:fade] = w_eng[:fade] * ramp + w_eng[-fade:] * (1.0 - ramp)
+        mono_eng = (w_eng * 0.085 * 32767.0).astype(np.int16)
         snd["engine"] = pygame.sndarray.make_sound(np.column_stack((mono_eng, mono_eng)))
 
-        # Soft brake-pedal low-freq thud/whoosh
-        t_bp = np.linspace(0.0, 0.18, int(sr * 0.18), endpoint=False)
-        f_bp = np.linspace(150.0, 58.0, len(t_bp))
-        env_bp = np.exp(-t_bp * 12.0)
-        mono_bp = (np.sin(2 * np.pi * np.cumsum(f_bp) / sr) * env_bp * 0.24 * 32767.0).astype(np.int16)
+        # Subtle filtered brake-pad friction hiss
+        t_bp = np.linspace(0.0, 0.22, int(sr * 0.22), endpoint=False)
+        n_bp = rng_a.standard_normal(len(t_bp))
+        n_bp = np.convolve(n_bp, np.ones(18) / 18.0, mode="same")
+        n_bp = n_bp / max(1e-6, np.max(np.abs(n_bp)))
+        env_bp = np.sin(np.pi * t_bp / 0.22) ** 1.5
+        mono_bp = (n_bp * env_bp * 0.10 * 32767.0).astype(np.int16)
         snd["pedal_brk"] = pygame.sndarray.make_sound(np.column_stack((mono_bp, mono_bp)))
 
         snd["brake"] = make_tone((1080, 880), dur_s=0.11, vol=0.28)
