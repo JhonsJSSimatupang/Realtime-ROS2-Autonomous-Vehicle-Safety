@@ -288,6 +288,33 @@ def run_carla_session(cfg):
     font_lg = pygame.font.SysFont("Consolas", 34, bold=True)
     clock = pygame.time.Clock()
 
+    # Synthesized zero-dependency automotive ADAS chimes ([S] mute/unmute toggle)
+    sound_enabled = [True]
+    snd = {"brake": None, "caution": None, "arrive": None, "fuel": None, "refuel": None}
+    last_snd_t = {"brake": 0.0, "caution": 0.0, "fuel": 0.0}
+    arrived_played = [False]
+    try:
+        pygame.mixer.init(frequency=22050, size=-16, channels=2, buffer=512)
+
+        def make_tone(freqs, dur_s=0.14, vol=0.22):
+            sr = 22050
+            parts = []
+            for fr in freqs:
+                t = np.linspace(0.0, dur_s, int(sr * dur_s), endpoint=False)
+                env = np.minimum(1.0, t / 0.012) * np.minimum(1.0, (dur_s - t) / 0.025)
+                wave = (np.sin(2.0 * np.pi * fr * t) * env * vol * 32767.0).astype(np.int16)
+                parts.append(wave)
+            mono = np.concatenate(parts)
+            return pygame.sndarray.make_sound(np.column_stack((mono, mono)))
+
+        snd["brake"] = make_tone((1080, 880), dur_s=0.11, vol=0.28)
+        snd["caution"] = make_tone((660,), dur_s=0.13, vol=0.16)
+        snd["arrive"] = make_tone((523, 659, 784), dur_s=0.16, vol=0.24)
+        snd["fuel"] = make_tone((440, 392), dur_s=0.14, vol=0.18)
+        snd["refuel"] = make_tone((587, 880), dur_s=0.09, vol=0.20)
+    except Exception:
+        sound_enabled[0] = False
+
     # UDP Telemetry Sender to ROS 2 Broker (:9100) + RX from MATLAB Closed-Loop (:9002)
     tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -658,6 +685,10 @@ def run_carla_session(cfg):
                         arrived[0] = False
                     elif ev.key == pygame.K_f:
                         fuel_l[0] = FUEL_CAP_L  # Instant refuel!
+                        if sound_enabled[0] and snd["refuel"] is not None:
+                            snd["refuel"].play()
+                    elif ev.key == pygame.K_s:
+                        sound_enabled[0] = not sound_enabled[0]
 
             etf = ego.get_transform()
             ex, ey, ez = etf.location.x, etf.location.y, etf.location.z
@@ -819,13 +850,35 @@ def run_carla_session(cfg):
                     wrong_way=wrong_way,
                     latency_ms=cfg["latency_ms"],
                 )
-            else:
+            if arrived[0]:
                 cmd["state"] = "ARRIVED_B"
                 cmd["ai_risk"] = 0.0
                 cmd["ai_cause"] = "ARRIVED_GOAL_B"
                 cmd["ai_maneuver"] = "PARK"
                 cmd["ai_d_safe"] = round(d_safe_m, 2)
+                if not arrived_played[0]:
+                    arrived_played[0] = True
+                    if sound_enabled[0] and snd["arrive"] is not None:
+                        snd["arrive"].play()
+            else:
+                arrived_played[0] = False
             last_steer_applied[0] = float(cmd["steer"])
+
+            # Play non-intrusive cooldown-gated ADAS audio alerts
+            if sound_enabled[0] and not arrived[0]:
+                ai_r_s = float(cmd.get("ai_risk", 0.0))
+                if (ai_r_s >= 72.0 or wrong_way or lidar_front_block) and (now - last_snd_t["brake"] > 1.8):
+                    if snd["brake"] is not None:
+                        snd["brake"].play()
+                    last_snd_t["brake"] = now
+                elif (42.0 <= ai_r_s < 72.0) and (now - last_snd_t["caution"] > 3.2):
+                    if snd["caution"] is not None:
+                        snd["caution"].play()
+                    last_snd_t["caution"] = now
+                if (fuel_l[0] / FUEL_CAP_L) < 0.15 and (now - last_snd_t["fuel"] > 10.0):
+                    if snd["fuel"] is not None:
+                        snd["fuel"].play()
+                    last_snd_t["fuel"] = now
 
             # Dynamic stuck recovery: re-plan route if jammed (not red light / not arrived) > 4.5 s
             if not arrived[0] and not red_light and speed < 0.35:
@@ -1273,7 +1326,7 @@ def run_carla_session(cfg):
             hud = pygame.Surface((W - 28, 42), pygame.SRCALPHA)
             hud.fill((13, 17, 23, 215))
             screen.blit(hud, (14, H - 54))
-            txt = (f"[{cam_mode[0]}-V | M:MAP] {cmd['state']:<12s} | V={speed:4.1f}m/s | "
+            txt = (f"[{cam_mode[0]}-V | M:MAP | S:{'SND' if sound_enabled[0] else 'MUTE'}] {cmd['state']:<12s} | V={speed:4.1f}m/s | "
                    f"STEER={math.degrees(cmd['steer']):+5.1f}deg | CV={cv_cars}C/{cv_pers}P | "
                    f"LIDAR={'BLK!' if lidar_front_block else 'OK  '} | {'MATLAB->ROS2' if matlab_active else 'LOCAL'}")
             screen.blit(font.render(txt, True, (230, 237, 243)), (26, H - 41))
