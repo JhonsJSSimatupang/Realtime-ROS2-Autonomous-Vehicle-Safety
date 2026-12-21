@@ -1211,10 +1211,10 @@ def run_carla_session(cfg):
                 pygame.draw.rect(screen, (255, 255, 255), ((W - 420) // 2, 58, 420, 48), 2, border_radius=8)
                 screen.blit(font.render(f"TUJUAN B TERCAPAI: {dest_name} (Pilih 1-4 / M)", True, (255, 255, 255)), ((W - 420) // 2 + 18, 74))
 
-            # Triple Automotive LCD Cockpit in FPP mode: [Cluster + Fuel] | [3D Mini-World] | [Infotainment + PC-AI]
+            # Clean Dual Automotive LCD Cockpit in FPP mode: [Cluster + Fuel]   [Infotainment + PC-AI]
             if cam_mode[0] == "FPP" and not full_map_open[0]:
                 # 1) Left LCD: Digital Instrument Cluster (Speed km/h, Gear, Fuel Tank & Range, TTC Bar, Steering)
-                cl_rect = pygame.Rect(140, H - 190, 326, 126)
+                cl_rect = pygame.Rect(290, H - 190, 326, 126)
                 cl_surf = pygame.Surface((cl_rect.w, cl_rect.h), pygame.SRCALPHA)
                 cl_surf.fill((10, 14, 20, 236))
                 screen.blit(cl_surf, cl_rect.topleft)
@@ -1251,55 +1251,8 @@ def run_carla_session(cfg):
                 screen.blit(font_sm.render(f"TTC {ttc_val:3.1f}s" if ttc_val < 50 else "TTC CLEAR", True, ttc_col), (cl_rect.x + 182, cl_rect.y + 103))
                 screen.blit(font_sm.render(f"{fuel_rate_ema[0]:4.1f} L/100km", True, (170, 195, 215)), (cl_rect.x + 182, cl_rect.y + 88))
 
-                # 2) Center LCD: Tesla-Style 3D Perspective Mini-World Screen!
-                mw_rect = pygame.Rect(482, H - 190, 316, 126)
-                mw_surf = pygame.Surface((mw_rect.w, mw_rect.h), pygame.SRCALPHA)
-                mw_surf.fill((8, 12, 18, 240))
-                # Perspective road grid vanishing toward horizon
-                h_y = 28
-                mx_c = mw_rect.w // 2
-                for gx_off in (-3.6, -1.75, 1.75, 3.6):
-                    p_near = (int(mx_c + gx_off * 24), mw_rect.h - 4)
-                    p_far = (int(mx_c + gx_off * 4.5), h_y)
-                    pygame.draw.line(mw_surf, (48, 66, 86), p_near, p_far, 1 if abs(gx_off) > 2 else 2)
-                for d_grid in (6, 12, 18, 26):
-                    t_p = d_grid / 30.0
-                    y_g = int(mw_rect.h - 6 - (mw_rect.h - h_y - 6) * (1.0 - (1.0 - t_p) ** 2))
-                    pygame.draw.line(mw_surf, (24, 34, 48), (18, y_g), (mw_rect.w - 18, y_g), 1)
-                # Predicted curved safety path ribbon inside 3D mini-world
-                p_arc_col = (248, 81, 73) if float(cmd.get("ai_risk", 0.0)) >= 70 else (46, 213, 115)
-                arc_pts_mw = []
-                for dx_m in range(2, 26, 2):
-                    yc_m = 0.5 * curv_arc * (dx_m ** 2)
-                    t_m = dx_m / 28.0
-                    sx_m = max(14, min(mw_rect.w - 14, int(mx_c + yc_m * (22.0 - 15.0 * t_m))))
-                    sy_m = max(h_y + 4, min(mw_rect.h - 14, int(mw_rect.h - 14 - (mw_rect.h - h_y - 14) * t_m)))
-                    arc_pts_mw.append((sx_m, sy_m))
-                if len(arc_pts_mw) >= 2:
-                    pygame.draw.lines(mw_surf, p_arc_col, False, arc_pts_mw, 3)
-                # Live 3D cars & pedestrians projected into mini-world
-                for o_mw in all_obs[:10]:
-                    if 0.5 < o_mw["rel_x"] < 30.0 and abs(o_mw["rel_y"]) < 10.0:
-                        t_o = o_mw["rel_x"] / 30.0
-                        ox_m = int(mx_c + o_mw["rel_y"] * (22.0 - 15.0 * t_o))
-                        oy_m = int(mw_rect.h - 14 - (mw_rect.h - h_y - 14) * t_o)
-                        sc = max(0.35, 1.0 - t_o * 0.65)
-                        if o_mw["kind"] == "CAR":
-                            bw_m, bh_m = int(28 * sc), int(18 * sc)
-                            pygame.draw.rect(mw_surf, (235, 90, 80), (ox_m - bw_m // 2, oy_m - bh_m, bw_m, bh_m), border_radius=3)
-                            pygame.draw.rect(mw_surf, (255, 220, 220), (ox_m - bw_m // 2, oy_m - bh_m, bw_m, bh_m), 1, border_radius=3)
-                        else:
-                            pygame.draw.circle(mw_surf, (251, 191, 36), (ox_m, oy_m - 4), max(3, int(6 * sc)))
-                # Wireframe Ego 3D car silhouette at bottom center
-                pygame.draw.rect(mw_surf, (56, 189, 248), (mx_c - 18, mw_rect.h - 28, 36, 22), 2, border_radius=5)
-                pygame.draw.rect(mw_surf, (15, 25, 38), (mx_c - 14, mw_rect.h - 24, 28, 12), border_radius=3)
-                screen.blit(mw_surf, mw_rect.topleft)
-                pygame.draw.rect(screen, (36, 44, 56), mw_rect, 4, border_radius=12)
-                pygame.draw.rect(screen, (56, 189, 248), mw_rect.inflate(-4, -4), 1, border_radius=10)
-                screen.blit(font_sm.render("3D LIVE SURROUND  |  FSD VIEW", True, (56, 189, 248)), (mw_rect.x + 12, mw_rect.y + 7))
-
-                # 3) Right LCD: Center Console Infotainment Screen (NAV B, ROS 2 Link, ComVis, PC-AI Risk)
-                in_rect = pygame.Rect(814, H - 190, 326, 126)
+                # 2) Right LCD: Center Console Infotainment Screen (NAV B, ROS 2 Link, ComVis, PC-AI Risk)
+                in_rect = pygame.Rect(664, H - 190, 326, 126)
                 in_surf = pygame.Surface((in_rect.w, in_rect.h), pygame.SRCALPHA)
                 in_surf.fill((12, 18, 26, 236))
                 screen.blit(in_surf, in_rect.topleft)
