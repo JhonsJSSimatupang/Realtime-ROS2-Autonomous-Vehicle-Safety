@@ -239,10 +239,10 @@ def plan_route_waypoints(cmap, carla_mod, start_loc, dest_loc, step=5.0, max_ite
             neighbors.append((nwp, step))
         lw = cur_wp.get_left_lane()
         if lw is not None and lw.lane_type == carla_mod.LaneType.Driving and lw.lane_id * cur_wp.lane_id > 0:
-            neighbors.append((lw, step * 1.15))
+            neighbors.append((lw, step * 3.0))
         rw = cur_wp.get_right_lane()
         if rw is not None and rw.lane_type == carla_mod.LaneType.Driving and rw.lane_id * cur_wp.lane_id > 0:
-            neighbors.append((rw, step * 1.15))
+            neighbors.append((rw, step * 3.0))
 
         for nwp, cost in neighbors:
             nk = build_waypoint_key(nwp)
@@ -321,6 +321,16 @@ def run_carla_session(cfg):
         except Exception:
             pass
     world.wait_for_tick()
+
+    # Speed up Town10HD_Opt traffic light cycles so cars NEVER deadlock on a stuck red light!
+    for tl in world.get_actors().filter("traffic.traffic_light"):
+        try:
+            tl.set_red_time(4.0)
+            tl.set_yellow_time(1.5)
+            tl.set_green_time(12.0)
+            tl.set_state(carla.TrafficLightState.Green)
+        except Exception:
+            pass
 
     # Spawn Ego Vehicle (Tesla Model 3)
     ego_bp = bp_lib.filter("vehicle.tesla.model3")[0]
@@ -417,11 +427,13 @@ def run_carla_session(cfg):
     custom_dest = [None]  # ("Pin Map", carla.Location) when user clicks inside [M] Full Map
 
     # Switchable FPP (true driver seat behind steering wheel!) / TPP main camera
-    cam_mode = ["TPP"]
+    # In --tour mode, start in FPP so submission demos always showcase driver-seat view!
+    start_fpp = bool(cfg.get("tour"))
+    cam_mode = ["FPP" if start_fpp else "TPP"]
     tf_tpp = carla.Transform(carla.Location(x=-7.0, z=2.9), carla.Rotation(pitch=-12))
     tf_fpp = carla.Transform(carla.Location(x=0.12, y=-0.36, z=1.22), carla.Rotation(pitch=-4))
     CV_W, CV_H, CV_FOV = 320, 180, 75
-    cam_main = make_cam(W, H, 90, tf_tpp)
+    cam_main = make_cam(W, H, 90, tf_fpp if start_fpp else tf_tpp)
     cam_comvis = make_cam(CV_W, CV_H, CV_FOV, carla.Transform(carla.Location(x=1.6, z=1.45), carla.Rotation(pitch=-2)))
 
     # High-Density 3D Multi-Channel LiDAR (Vivid Rainbow Point Cloud)
@@ -481,6 +493,27 @@ def run_carla_session(cfg):
     last_replan = [0.0]
     last_steer_applied = [0.0]
     stuck_since = [None]
+    red_since = [None]
+
+    # Optional automatic MP4 recorder (uses ffmpeg stdin pipe)
+    rec_proc = None
+    rec_path = cfg.get("record_mp4") or ""
+    rec_dur = float(cfg.get("duration_sec") or 0.0)
+    tour_mode = bool(cfg.get("tour"))
+    t_session_start = time.time()
+    ffmpeg_bin = r"C:\msys64\ucrt64\bin\ffmpeg.exe"
+    if rec_path:
+        import subprocess
+        os.makedirs(os.path.dirname(os.path.abspath(rec_path)), exist_ok=True)
+        rec_proc = subprocess.Popen([
+            ffmpeg_bin, "-y",
+            "-f", "rawvideo", "-vcodec", "rawvideo",
+            "-s", f"{W}x{H}", "-pix_fmt", "rgb24", "-r", "20",
+            "-i", "-",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "24",
+            "-movflags", "+faststart", rec_path,
+        ], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        print(f"[RECORD] Merekam ke {rec_path} (durasi {rec_dur:.0f}s, tour={tour_mode})", flush=True)
 
     def world_to_fmap(wx, wy):
         u = (wx - r_min_x) / max(1.0, r_max_x - r_min_x)
@@ -495,6 +528,45 @@ def run_carla_session(cfg):
     try:
         while running:
             now = time.time()
+            elapsed_s = now - t_session_start
+            if rec_dur > 0 and elapsed_s >= rec_dur:
+                running = False
+                break
+            # Optional scripted 5-min demo tour: opens [M] Map, switches A->B destinations & FPP/TPP!
+            if tour_mode:
+                if elapsed_s < 8.0:
+                    full_map_open[0] = True
+                elif elapsed_s < 10.0:
+                    full_map_open[0] = False
+                elif 75.0 <= elapsed_s < 105.0 and cam_mode[0] != "FPP":
+                    cam_mode[0] = "FPP"
+                    cam_main.set_transform(tf_fpp)
+                elif 105.0 <= elapsed_s < 107.0 and cam_mode[0] != "TPP":
+                    cam_mode[0] = "TPP"
+                    cam_main.set_transform(tf_tpp)
+                elif 107.0 <= elapsed_s < 115.0:
+                    if dest_idx[0] != 1:
+                        dest_idx[0] = 1
+                        route_dirty[0] = True
+                        arrived[0] = False
+                    full_map_open[0] = True
+                elif 115.0 <= elapsed_s < 117.0:
+                    full_map_open[0] = False
+                elif 205.0 <= elapsed_s < 235.0 and cam_mode[0] != "FPP":
+                    cam_mode[0] = "FPP"
+                    cam_main.set_transform(tf_fpp)
+                elif 235.0 <= elapsed_s < 237.0 and cam_mode[0] != "TPP":
+                    cam_mode[0] = "TPP"
+                    cam_main.set_transform(tf_tpp)
+                elif 237.0 <= elapsed_s < 245.0:
+                    if dest_idx[0] != 3:
+                        dest_idx[0] = 3
+                        route_dirty[0] = True
+                        arrived[0] = False
+                    full_map_open[0] = True
+                elif 245.0 <= elapsed_s < 247.0:
+                    full_map_open[0] = False
+
             for ev in pygame.event.get():
                 if ev.type == pygame.QUIT:
                     running = False
@@ -594,9 +666,15 @@ def run_carla_session(cfg):
                 dx_w, dy_w = target_pt[0] - ex, target_pt[1] - ey
                 target_yaw = math.atan2(dy_w, dx_w)
                 heading_err = wrap_angle(target_yaw - yaw_rad)
-                rlx = dx_w * c - dy_w * s
-                rly = dx_w * s + dy_w * c
-                cross_track_err = rly if rlx > 0 else 0.0
+                # Compute true cross-track error strictly from current lane centerline (NO curve-cutting over yellow line!)
+                if wp is not None:
+                    wl = wp.transform.location
+                    dwx, dwy = wl.x - ex, wl.y - ey
+                    cross_track_err = dwx * s + dwy * c
+                else:
+                    rlx = dx_w * c - dy_w * s
+                    rly = dx_w * s + dy_w * c
+                    cross_track_err = rly if rlx > 0 else 0.0
 
             # Mandatory Direction-of-Travel Safety Envelope (swept curved path + stopping distance!)
             d_safe_m = max(5.5, 2.5 + speed * 0.8 + (speed * speed) / (2.0 * 6.5))
@@ -644,6 +722,21 @@ def run_carla_session(cfg):
 
             all_obs = obstacles + pedestrians
             red_light = ego.is_at_traffic_light() and ego.get_traffic_light_state() == carla.TrafficLightState.Red
+            # Auto-release stuck CARLA red lights after 6s so demo keeps flowing cleanly
+            if red_light and speed < 0.5:
+                if red_since[0] is None:
+                    red_since[0] = now
+                elif now - red_since[0] > 6.0:
+                    try:
+                        tl_cur = ego.get_traffic_light()
+                        if tl_cur is not None:
+                            tl_cur.set_state(carla.TrafficLightState.Green)
+                    except Exception:
+                        pass
+                    red_light = False
+                    red_since[0] = None
+            else:
+                red_since[0] = None
 
             # Compute Paper-Grounded Waypoint Stanley + Safe RL/CBF + Direction-of-Travel Safety Shield
             cmd = ctrl.compute(
@@ -941,9 +1034,21 @@ def run_carla_session(cfg):
                 screen.blit(font_sm.render("EGO (A)", True, (88, 166, 255)), (ex_f + 10, ey_f - 6))
                 screen.blit(font_sm.render(f"TUJUAN (B): {dest_name}", True, (255, 160, 225)), (dx_f + 12, dy_f - 6))
 
+            if rec_proc is not None and rec_proc.stdin is not None:
+                try:
+                    rec_proc.stdin.write(pygame.image.tostring(screen, "RGB"))
+                except Exception:
+                    pass
             pygame.display.flip()
             clock.tick(20)
     finally:
+        if rec_proc is not None:
+            try:
+                rec_proc.stdin.close()
+                rec_proc.wait(timeout=30)
+                print(f"[RECORD OK] Tersimpan: {rec_path}", flush=True)
+            except Exception:
+                pass
         for wc in walker_ctrls:
             try:
                 wc.stop()
@@ -1055,12 +1160,16 @@ if __name__ == "__main__":
     ap.add_argument("--speed", type=float, default=9.0)
     ap.add_argument("--latency-ms", type=float, default=50.0)
     ap.add_argument("--noise-m", type=float, default=0.15)
+    ap.add_argument("--record-mp4", default="", help="Path output MP4 untuk rekam live otomatis")
+    ap.add_argument("--duration-sec", type=float, default=0.0, help="Durasi otomatis (mis. 300 = 5 menit)")
+    ap.add_argument("--tour", action="store_true", help="Otomatis demo Map [M], rute A->B, dan TPP/FPP")
     args, _ = ap.parse_known_args()
     if args.autostart:
         run_carla_session({
             "ros_host": "127.0.0.1", "tx_port": 9100, "rx_port": 9002,
             "town": args.town, "weather": args.weather, "mode": args.mode,
             "speed": args.speed, "latency_ms": args.latency_ms, "noise_m": args.noise_m,
+            "record_mp4": args.record_mp4, "duration_sec": args.duration_sec, "tour": args.tour,
         })
     else:
         launch_menu()
