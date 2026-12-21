@@ -46,7 +46,7 @@ try:
         yaw = math.radians(float(ego["yaw"]))
 
         def blk(ty, mn=-5.0, mx=32.0):
-            return 1 if any(mn <= o["rel_x"] <= mx and abs(o["y"] - ty) < 1.9 for o in obs_list) else 0
+            return 1 if any(mn <= o.get("rel_x", 0.0) <= mx and abs(o.get("y", o.get("rel_y", 99.0)) - ty) < 1.9 for o in obs_list) else 0
 
         hb, rb, lb = blk(-1.75, -5.0, 32.0), blk(-5.25, -6.0, 32.0), blk(1.75, -6.0, 32.0)
         shield = False
