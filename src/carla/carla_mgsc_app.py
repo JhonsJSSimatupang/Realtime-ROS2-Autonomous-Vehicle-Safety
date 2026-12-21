@@ -727,7 +727,7 @@ def run_carla_session(cfg):
                 route_dirty[0] = False
                 last_replan[0] = now
 
-            if dest_dist < 8.5:
+            if dest_dist < 5.0:
                 arrived[0] = True
 
             # Advance along planned A* route waypoints so Ego turns toward B at intersections!
@@ -872,6 +872,8 @@ def run_carla_session(cfg):
                 )
             if arrived[0]:
                 cmd["state"] = "ARRIVED_B"
+            elif red_light and speed < 0.8 and cmd["state"] == "BRAKE":
+                cmd["state"] = "RED_LIGHT"
                 cmd["ai_risk"] = 0.0
                 cmd["ai_cause"] = "ARRIVED_GOAL_B"
                 cmd["ai_maneuver"] = "PARK"
