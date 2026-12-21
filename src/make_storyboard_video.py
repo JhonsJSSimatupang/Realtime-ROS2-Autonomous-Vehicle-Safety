@@ -17,10 +17,10 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 RES = os.path.join(ROOT, "results")
 UPLOAD_DIR = r"C:\Users\USER\.gemini\antigravity\brain\0b408db4-2f9d-4138-a259-3b9c9f3d8bee\.user_uploaded"
-OUT_MP4 = os.path.join(RES, "MGSC2026_Final_Storyboard_Demo.mp4")
+OUT_MP4 = os.path.join(RES, "MGSC2026_Final_5Min_Storyboard.mp4")
 CARLA_CLIP = os.path.join(RES, "MGSC2026_Live_5Min_Demo.mp4")
 
-W, H, FPS = 1280, 720, 24
+W, H, FPS = 1280, 720, 20
 BG = (10, 14, 20)
 CARD = (20, 26, 36)
 BLUE = (88, 166, 255)
@@ -183,6 +183,7 @@ def write_split_carla(proc, right_img, title, sub, cap, start_sec, dur_sec, idx,
     cap_cv = cv2.VideoCapture(CARLA_CLIP)
     src_fps = cap_cv.get(cv2.CAP_PROP_FPS) or 20.0
     n_out = int(dur_sec * FPS)
+    cap_cv.set(cv2.CAP_PROP_POS_FRAMES, int(start_sec * src_fps))
 
     # Pre-render static background + right panel once for blazing speed!
     bg = Image.new("RGB", (W, H), BG)
@@ -195,9 +196,10 @@ def write_split_carla(proc, right_img, title, sub, cap, start_sec, dur_sec, idx,
     bg.paste(rp, (rx, ry))
 
     for i in range(n_out):
-        t = start_sec + (i / float(FPS))
-        cap_cv.set(cv2.CAP_PROP_POS_FRAMES, int(t * src_fps))
         ok, frame = cap_cv.read()
+        if not ok:
+            cap_cv.set(cv2.CAP_PROP_POS_FRAMES, int(30.0 * src_fps))
+            ok, frame = cap_cv.read()
         fr = bg.copy()
         if ok:
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
@@ -219,8 +221,8 @@ def main():
     matlab_dash = os.path.join(RES, "matlab_live_dashboard_snapshot.png")
     ros2_3term = os.path.join(UPLOAD_DIR, "media_1797755743452_a768f7f6.png")
 
-    d1, d2, d3, d4, d5, d6 = 4.0, 6.0, 10.0, 18.0, 18.0, 8.0
-    total = int((d1 + d2 + d3 + d4 + d5 + d6) * FPS)
+    d1, d2, d3, d4, d5, d6 = 8.0, 12.0, 25.0, 110.0, 125.0, 20.0
+    total = int((d1 + d2 + d3 + d4 + d5 + d6) * FPS)  # EXACTLY 300.0 s (5:00)!
 
     proc = subprocess.Popen([
         r"C:\msys64\ucrt64\bin\ffmpeg.exe", "-y",
@@ -247,7 +249,7 @@ def main():
         "3. CARLA 0.9.15 (Live) + MATLAB Control Visualizer",
         "Kiri: CARLA HUD (LiDAR 360° + ComVis + GTA Radar [M] + A* Route)  |  Kanan: MATLAB 5-Panel Live Dashboard",
         "Act 3: CARLA berjalan live berdampingan dengan MATLAB Visualizer (Speed, Steer, Clearance, Safe RL)",
-        start_sec=10.0, dur_sec=d4, idx=idx, total=total,
+        start_sec=28.0, dur_sec=d4, idx=idx, total=total,
     )
     # 4. Visualizer hilang -> ROS 2 Lengkap (Broker + Pub + Sub) + CARLA tetap ada!
     idx = write_split_carla(
@@ -255,7 +257,7 @@ def main():
         "4. CARLA 0.9.15 (Tetap Aktif) + ROS 2 Lengkap (3 Terminal)",
         "Visualizer berganti ke ROS 2: Broker (:9100 hijau)  |  Publisher (:9101 biru)  |  Subscriber (:9102 kuning)",
         "Act 4: Komunikasi real-time /ego/state & /vehicle/cmd aktif di 3 terminal ROS 2 (DROPPED=0)",
-        start_sec=108.0, dur_sec=d5, idx=idx, total=total,
+        start_sec=138.0, dur_sec=d5, idx=idx, total=total,
     )
     # 5. Closing Results & References
     idx = write_still(proc, slide_closing(), d6, "Act 5: Terima kasih — Safe Rate 100.0% @ 250 ms & 5/5 Automated Tests PASSED", idx, total)
