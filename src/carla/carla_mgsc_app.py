@@ -283,6 +283,7 @@ def run_carla_session(cfg):
     pygame.display.set_caption("MGSC 2026 — CARLA + ROS 2 + MATLAB Autonomous Simulator")
     font = pygame.font.SysFont("Consolas", 14, bold=True)
     font_sm = pygame.font.SysFont("Consolas", 11, bold=True)
+    font_lg = pygame.font.SysFont("Consolas", 34, bold=True)
     clock = pygame.time.Clock()
 
     # UDP Telemetry Sender to ROS 2 Broker (:9100) + RX from MATLAB Closed-Loop (:9002)
@@ -1034,6 +1035,63 @@ def run_carla_session(cfg):
                 screen.blit(arr_surf, ((W - 420) // 2, 58))
                 pygame.draw.rect(screen, (255, 255, 255), ((W - 420) // 2, 58, 420, 48), 2, border_radius=8)
                 screen.blit(font.render(f"TUJUAN B TERCAPAI: {dest_name} (Pilih 1-4 / M)", True, (255, 255, 255)), ((W - 420) // 2 + 18, 74))
+
+            # Dual Automotive LCD Screens in FPP mode (Digital Cluster + Center Infotainment LCD)
+            if cam_mode[0] == "FPP" and not full_map_open[0]:
+                # Left LCD: Digital Instrument Cluster (Speed km/h, Gear, TTC Bar, Live Rotating Wheel)
+                cl_rect = pygame.Rect(336, H - 186, 294, 122)
+                cl_surf = pygame.Surface((cl_rect.w, cl_rect.h), pygame.SRCALPHA)
+                cl_surf.fill((10, 14, 20, 232))
+                screen.blit(cl_surf, cl_rect.topleft)
+                pygame.draw.rect(screen, (36, 44, 56), cl_rect, 4, border_radius=12)
+                pygame.draw.rect(screen, (57, 197, 207), cl_rect.inflate(-4, -4), 1, border_radius=10)
+                kmh = speed * 3.6
+                gear = "P" if (arrived[0] or (cmd["state"] == "BRAKE" and speed < 0.2)) else "D"
+                screen.blit(font_sm.render("DIGITAL CLUSTER  |  LCD", True, (110, 140, 165)), (cl_rect.x + 14, cl_rect.y + 8))
+                screen.blit(font_lg.render(f"{kmh:4.0f}", True, (255, 255, 255)), (cl_rect.x + 16, cl_rect.y + 30))
+                screen.blit(font_sm.render("km/h", True, (57, 197, 207)), (cl_rect.x + 104, cl_rect.y + 52))
+                pygame.draw.rect(screen, (35, 134, 54) if gear == "D" else (210, 153, 34), (cl_rect.x + 148, cl_rect.y + 34, 30, 32), border_radius=5)
+                screen.blit(font.render(gear, True, (255, 255, 255)), (cl_rect.x + 158, cl_rect.y + 42))
+                # Live rotating steering wheel inside cluster LCD
+                wcx, wcy, wcr = cl_rect.x + 236, cl_rect.y + 56, 30
+                w_ang = -float(cmd["steer"]) * 3.2
+                pygame.draw.circle(screen, (57, 197, 207), (wcx, wcy), wcr, 4)
+                pygame.draw.circle(screen, (230, 237, 243), (wcx, wcy), 7)
+                for spoke in (0.0, 2.094, -2.094):
+                    sa = w_ang + spoke
+                    pygame.draw.line(screen, (220, 228, 236), (wcx, wcy),
+                                     (int(wcx + math.sin(sa) * (wcr - 3)), int(wcy - math.cos(sa) * (wcr - 3))), 3)
+                pygame.draw.circle(screen, (248, 81, 73),
+                                   (int(wcx + math.sin(w_ang) * (wcr - 2)), int(wcy - math.cos(w_ang) * (wcr - 2))), 4)
+                # TTC Safety Bar along bottom of cluster LCD
+                ttc_val = float(cmd["min_ttc"])
+                ttc_frac = max(0.05, min(1.0, ttc_val / 6.0))
+                ttc_col = (248, 81, 73) if ttc_val < 1.8 else ((227, 179, 65) if ttc_val < 3.2 else (63, 185, 80))
+                pygame.draw.rect(screen, (30, 36, 46), (cl_rect.x + 14, cl_rect.y + 92, 180, 10), border_radius=4)
+                pygame.draw.rect(screen, ttc_col, (cl_rect.x + 14, cl_rect.y + 92, int(180 * ttc_frac), 10), border_radius=4)
+                ttc_lbl = f"TTC {ttc_val:4.1f}s" if ttc_val < 50 else "TTC CLEAR"
+                screen.blit(font_sm.render(ttc_lbl, True, ttc_col), (cl_rect.x + 202, cl_rect.y + 91))
+                screen.blit(font_sm.render(f"STEER {math.degrees(cmd['steer']):+5.1f} deg  |  {cmd['state']}", True, (180, 200, 215)), (cl_rect.x + 14, cl_rect.y + 73))
+
+                # Right LCD: Center Console Infotainment Screen (NAV B, ROS 2 Link, ComVis, LiDAR, Shield)
+                in_rect = pygame.Rect(650, H - 186, 294, 122)
+                in_surf = pygame.Surface((in_rect.w, in_rect.h), pygame.SRCALPHA)
+                in_surf.fill((12, 18, 26, 232))
+                screen.blit(in_surf, in_rect.topleft)
+                pygame.draw.rect(screen, (36, 44, 56), in_rect, 4, border_radius=12)
+                pygame.draw.rect(screen, (63, 185, 80) if matlab_active else (88, 166, 255), in_rect.inflate(-4, -4), 1, border_radius=10)
+                screen.blit(font_sm.render("INFOTAINMENT  |  ROS 2 HUD", True, (110, 140, 165)), (in_rect.x + 14, in_rect.y + 8))
+                link_col = (63, 185, 80) if matlab_active else (88, 166, 255)
+                link_txt = "MATLAB <-> ROS 2" if matlab_active else "LOCAL STANDALONE"
+                pygame.draw.rect(screen, link_col, (in_rect.x + 14, in_rect.y + 28, 132, 20), border_radius=4)
+                screen.blit(font_sm.render(link_txt, True, (10, 14, 18)), (in_rect.x + 22, in_rect.y + 32))
+                shield_col = (248, 81, 73) if cmd["shield"] else (63, 185, 80)
+                pygame.draw.rect(screen, shield_col, (in_rect.x + 156, in_rect.y + 28, 124, 20), border_radius=4)
+                screen.blit(font_sm.render("SHIELD: OVERRIDE" if cmd["shield"] else "SHIELD: ARMED", True, (255, 255, 255)), (in_rect.x + 164, in_rect.y + 32))
+                screen.blit(font.render(f"B: {dest_name[:16]}  ({dest_dist:.0f}m)", True, (255, 255, 255)), (in_rect.x + 14, in_rect.y + 56))
+                screen.blit(font_sm.render(f"ComVis : {cv_cars} CAR  |  {cv_pers} PERSON", True, (227, 179, 65)), (in_rect.x + 14, in_rect.y + 78))
+                lidar_st_col = (248, 81, 73) if lidar_front_block else (63, 185, 80)
+                screen.blit(font_sm.render(f"LiDAR  : {'FRONT HAZARD!' if lidar_front_block else 'CORRIDOR CLEAR'}  (d={d_safe_m:.1f}m)", True, lidar_st_col), (in_rect.x + 14, in_rect.y + 96))
 
             # Bottom Telemetry HUD Bar + LIVE Rotating Steering Wheel Indicator!
             hud = pygame.Surface((W - 28, 42), pygame.SRCALPHA)
