@@ -336,9 +336,9 @@ def run_carla_session(cfg):
             pass
 
     # Spawn Custom-Configured Ego Vehicle (selectable blueprint & RGB livery color!)
-    veh_bp_name = cfg.get("vehicle") or "vehicle.tesla.model3"
+    veh_bp_name = cfg.get("vehicle") or "vehicle.toyota.prius"
     matches = bp_lib.filter(veh_bp_name)
-    ego_bp = matches[0] if matches else bp_lib.filter("vehicle.tesla.model3")[0]
+    ego_bp = matches[0] if matches else bp_lib.filter("vehicle.toyota.prius")[0]
     if ego_bp.has_attribute("color") and cfg.get("color"):
         ego_bp.set_attribute("color", cfg["color"])
     if ego_bp.has_attribute("role_name"):
@@ -1221,9 +1221,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--autostart", action="store_true", help="Langsung masuk HUD CARLA tanpa menu")
     ap.add_argument("--town", default="Town10HD_Opt")
-    ap.add_argument("--weather", default="ClearSunset")
-    ap.add_argument("--vehicle", default="vehicle.tesla.model3", help="Blueprint mobil (mis. vehicle.audi.etron, vehicle.mercedes.coupe)")
-    ap.add_argument("--color", default="12,180,255", help="Warna bodi RGB custom (mis. 12,180,255)")
+    ap.add_argument("--weather", default="ClearNoon")
+    ap.add_argument("--vehicle", default="vehicle.toyota.prius", help="Blueprint mobil (mis. vehicle.toyota.prius, vehicle.mercedes.coupe_2020, vehicle.lincoln.mkz_2020)")
+    ap.add_argument("--color", default="215,218,224", help="Warna bodi RGB custom (mis. 215,218,224 silver pearl)")
     ap.add_argument("--mode", default="rl_shield")
     ap.add_argument("--speed", type=float, default=9.0)
     ap.add_argument("--latency-ms", type=float, default=50.0)
