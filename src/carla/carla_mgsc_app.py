@@ -337,9 +337,9 @@ def run_carla_session(cfg):
             pass
 
     # Spawn Custom-Configured Ego Vehicle (selectable blueprint & RGB livery color!)
-    veh_bp_name = cfg.get("vehicle") or "vehicle.toyota.prius"
+    veh_bp_name = cfg.get("vehicle") or "vehicle.tesla.model3"
     matches = bp_lib.filter(veh_bp_name)
-    ego_bp = matches[0] if matches else bp_lib.filter("vehicle.toyota.prius")[0]
+    ego_bp = matches[0] if matches else bp_lib.filter("vehicle.tesla.model3")[0]
     if ego_bp.has_attribute("color") and cfg.get("color"):
         ego_bp.set_attribute("color", cfg["color"])
     if ego_bp.has_attribute("role_name"):
@@ -426,9 +426,13 @@ def run_carla_session(cfg):
         cbp.set_attribute("enable_postprocess_effects", "true")
         cbp.set_attribute("gamma", "2.2")
         if cbp.has_attribute("bloom_intensity"):
-            cbp.set_attribute("bloom_intensity", "0.25")
+            cbp.set_attribute("bloom_intensity", "0.35")
         if cbp.has_attribute("lens_flare_intensity"):
-            cbp.set_attribute("lens_flare_intensity", "0.05")
+            cbp.set_attribute("lens_flare_intensity", "0.08")
+        if cbp.has_attribute("fstop"):
+            cbp.set_attribute("fstop", "2.8")
+        if cbp.has_attribute("exposure_compensation"):
+            cbp.set_attribute("exposure_compensation", "0.15")
         return world.spawn_actor(cbp, tf, attach_to=ego)
 
     # Pre-sample Town10HD_Opt road network using every waypoint step so Google-Maps roads have zero gaps!
@@ -1279,9 +1283,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--autostart", action="store_true", help="Langsung masuk HUD CARLA tanpa menu")
     ap.add_argument("--town", default="Town10HD_Opt")
-    ap.add_argument("--weather", default="ClearNoon")
-    ap.add_argument("--vehicle", default="vehicle.toyota.prius", help="Blueprint mobil (mis. vehicle.toyota.prius, vehicle.mercedes.coupe_2020, vehicle.lincoln.mkz_2020)")
-    ap.add_argument("--color", default="215,218,224", help="Warna bodi RGB custom (mis. 215,218,224 silver pearl)")
+    ap.add_argument("--weather", default="ClearSunset")
+    ap.add_argument("--vehicle", default="vehicle.tesla.model3", help="Blueprint mobil (mis. vehicle.tesla.model3, vehicle.toyota.prius, vehicle.mercedes.coupe_2020)")
+    ap.add_argument("--color", default="18,18,22", help="Warna bodi RGB custom (mis. 18,18,22 obsidian black)")
     ap.add_argument("--mode", default="rl_shield")
     ap.add_argument("--speed", type=float, default=9.0)
     ap.add_argument("--latency-ms", type=float, default=50.0)
