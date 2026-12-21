@@ -930,6 +930,12 @@ def run_carla_session(cfg):
                     wrong_way=wrong_way,
                     latency_ms=cfg["latency_ms"],
                 )
+                # Prevent HOLD_CURB_EDGE AI_PRE_SLOW from stalling the car mid-park!
+                if parking_curb and cmd.get("ai_cause") == "HOLD_CURB_EDGE" and not red_light and not lidar_front_block:
+                    cmd["brake"] = 0.0
+                    cmd["throttle"] = 0.34 if speed < 2.8 else 0.12
+                    cmd["ai_risk"] = 18.0
+                    cmd["ai_cause"] = "PARKING_CURB_ALIGN"
             if arrived[0]:
                 cmd["state"] = "PARK_HOLD" if curb_pocket_blocked else "PARKED_CURB"
                 cmd["steer"] = 0.0  # Straighten wheels neatly when parked!
