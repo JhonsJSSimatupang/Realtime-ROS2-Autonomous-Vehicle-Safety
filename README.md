@@ -59,51 +59,9 @@ https://github.com/ezra1702/Realtime-ROS2-Autonomous-Vehicle-Safety/raw/main/res
 
 ### Live ROS 2 Communication Stack (3 Active Pure Terminals)
 
-**Terminal 1 — ROS 2 Broker (`127.0.0.1:9100` | `python src/term_broker.py --latency-ms 50 --drop 0.0`)**
-```text
-[BROKER] READY on 127.0.0.1:9100 | latency=50ms | drop=0.0%
-[BROKER] HANDSHAKE /matlab/hello received -> MATLAB R2025b CONNECTED!
-[BROKER] STATE (#3760) -> SUB+MATLAB | X=-87.5m  Y=-43.69m  OBS=3
-[LOOP MATLAB->CARLA #5250] STATE=CRUISE_HOME    STEER= +0.0deg  SHIELD=False
-[BROKER] STATE (#3770) -> SUB+MATLAB | X=-85.3m  Y=-45.85m  OBS=3
-[BROKER] CMD   (#5260) -> PUB+CARLA  | STATE=CRUISE_HOME    STEER=-24.1deg | DROPPED=0
-[BROKER] STATE (#3780) -> SUB+MATLAB | X=-83.6m  Y=-47.87m  OBS=3
-[BROKER] CMD   (#5270) -> PUB+CARLA  | STATE=CRUISE_HOME    STEER=+24.1deg | DROPPED=0
-[BROKER] STATE (#3790) -> SUB+MATLAB | X=-108.0m Y=-9.42m   OBS=1
-[BROKER] CMD   (#5290) -> PUB+CARLA  | STATE=CRUISE_HOME    STEER=-24.1deg | DROPPED=0
-[BROKER] STATE (#3800) -> SUB+MATLAB | X=-79.6m  Y=-52.41m  OBS=3
-[LOOP MATLAB->CARLA #5300] STATE=CRUISE_HOME    STEER= +0.0deg  SHIELD=False
-```
+![Authentic Windows Command Prompt Screenshot of 3 ROS 2 Terminals](results/ros2_pure_cmd_screenshot.png)
 
-**Terminal 2 — ROS 2 Publisher (`127.0.0.1:9101` | `python src/term_publisher.py --noise 0.15`)**
-```text
-[PUB #2200] X=-108.6m  Y=-21.50m  V=8.2m/s | LiDAR hits=3
-[PUB #2210] X=-106.1m  Y=-24.81m  V=8.3m/s | LiDAR hits=3
-[PUB #2220] X=-103.8m  Y=-28.29m  V=8.5m/s | LiDAR hits=3
-[PUB #2230] X=-101.5m  Y=-31.72m  V=8.1m/s | LiDAR hits=3
-[PUB #2240] X=-98.4m   Y=-34.32m  V=8.1m/s | LiDAR hits=3
-[PUB #2250] X=-95.3m   Y=-36.91m  V=8.2m/s | LiDAR hits=3
-[PUB #2260] X=-92.2m   Y=-39.66m  V=8.2m/s | LiDAR hits=3
-[PUB #2270] X=-89.0m   Y=-42.30m  V=8.3m/s | LiDAR hits=3
-[PUB #2280] X=-86.0m   Y=-45.22m  V=8.7m/s | LiDAR hits=3
-[PUB #2290] X=-83.0m   Y=-48.57m  V=9.1m/s | LiDAR hits=3
-[PUB #2300] X=-79.9m   Y=-52.06m  V=9.5m/s | LiDAR hits=3
-```
-
-**Terminal 3 — ROS 2 Subscriber (`127.0.0.1:9102` | `python src/term_subscriber.py --mode rl_shield --speed 9.0`)**
-```text
-[SUB #3700] CRUISE_HOME    SH=OFF -> CMD=CRUISE_HOME    STEER=-24.1deg  V_ref=9.0
-[SUB #3710] OVERTAKE_LEFT  SH=OFF -> CMD=OVERTAKE_LEFT  STEER=+24.1deg  V_ref=7.0
-[SUB #3720] CRUISE_HOME    SH=OFF -> CMD=CRUISE_HOME    STEER=-24.1deg  V_ref=9.0
-[SUB #3730] OVERTAKE_LEFT  SH=OFF -> CMD=OVERTAKE_LEFT  STEER=+24.1deg  V_ref=7.0
-[SUB #3740] CRUISE_HOME    SH=OFF -> CMD=CRUISE_HOME    STEER=-24.1deg  V_ref=9.0
-[SUB #3750] OVERTAKE_LEFT  SH=OFF -> CMD=OVERTAKE_LEFT  STEER=+24.1deg  V_ref=7.0
-[SUB #3760] CRUISE_HOME    SH=OFF -> CMD=CRUISE_HOME    STEER=+24.1deg  V_ref=9.0
-[SUB #3770] CRUISE_HOME    SH=OFF -> CMD=CRUISE_HOME    STEER=+24.1deg  V_ref=9.0
-[SUB #3780] CRUISE_HOME    SH=OFF -> CMD=CRUISE_HOME    STEER=+24.1deg  V_ref=9.0
-[SUB #3790] CRUISE_HOME    SH=OFF -> CMD=CRUISE_HOME    STEER=-24.1deg  V_ref=9.0
-[SUB #3800] CRUISE_HOME    SH=OFF -> CMD=CRUISE_HOME    STEER=+24.1deg  V_ref=9.0
-```
+*Figure 1: Three authentic black Command Prompt (`cmd.exe`) windows running the ROS 2 middleware stack simultaneously at `20 Hz` — **Broker (`:9100`)**, **Publisher (`:9101`)**, and **Subscriber (`:9102`)**.*
 
 The three color-coded terminals provide complete, transparent observability into the real-time bidirectional middleware loop. The **green Broker (`src/term_broker.py`, `:9100`)** acts as the central relay between CARLA and MATLAB/Simulink, handling handshake notifications (`/ros2/ping`, `/matlab/hello`, `/matlab/stop`), latency injection (`0–300 ms`), packet dropout, and jitter experiments while logging every forwarded `/ego/state` and `/matlab/cmd` packet.
 
