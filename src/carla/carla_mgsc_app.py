@@ -416,12 +416,26 @@ def run_carla_session(cfg):
     if ego is None:
         raise RuntimeError("Tidak ada spawn point kosong untuk Ego Vehicle")
 
-    # Preset A -> B Destinations across Town10HD_Opt (press [1]-[4] or [R] to switch!)
+    # Preset A -> B Destinations: dynamically picked FAR (>= 110 m) from Ego spawn for real long cross-city drives!
+    ego_loc0 = ego.get_location()
+    far_sps = sorted(
+        spawn_points,
+        key=lambda sp: math.hypot(sp.location.x - ego_loc0.x, sp.location.y - ego_loc0.y),
+        reverse=True,
+    )
+    far_picked = []
+    for sp_f in far_sps:
+        if all(math.hypot(sp_f.location.x - q.x, sp_f.location.y - q.y) > 45.0 for q in far_picked):
+            far_picked.append(sp_f.location)
+        if len(far_picked) >= 4:
+            break
+    while len(far_picked) < 4:
+        far_picked.append(far_sps[min(len(far_picked) * 10, len(far_sps) - 1)].location)
     dest_presets = [
-        ("Downtown Plaza", spawn_points[min(25, len(spawn_points) - 1)].location),
-        ("Harbor Boulevard", spawn_points[min(55, len(spawn_points) - 1)].location),
-        ("City Intersection", spawn_points[min(85, len(spawn_points) - 1)].location),
-        ("Museum Loop", spawn_points[min(115, len(spawn_points) - 1)].location),
+        ("Downtown Plaza", far_picked[0]),
+        ("Harbor Boulevard", far_picked[1]),
+        ("City Intersection", far_picked[2]),
+        ("Museum Loop", far_picked[3]),
     ]
     dest_idx = [0]
 
@@ -922,9 +936,9 @@ def run_carla_session(cfg):
                 if not curb_pocket_blocked:
                     rv_p = etf.get_right_vector()
                     rl = rightmost_wp.transform.location
-                    # Exact signed lateral distance to rightmost lane center + gentle curb tuck beside white edge line
+                    # Exact signed lateral distance to rightmost lane center + tuck into road shoulder (bahu jalan!)
                     lat_to_rightmost = (rl.x - ex) * rv_p.x + (rl.y - ey) * rv_p.y
-                    curb_tuck = max(0.45, min(0.85, rightmost_wp.lane_width * 0.5 - 1.05))
+                    curb_tuck = max(1.25, min(2.05, rightmost_wp.lane_width * 0.5 + 0.25))
                     cross_track_err = lat_to_rightmost + curb_tuck
                 else:
                     cross_track_err = cross_track_err * 0.5
