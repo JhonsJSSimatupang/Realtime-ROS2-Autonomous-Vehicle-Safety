@@ -174,6 +174,23 @@ The actuated steering $\delta_{k-1}$, safe target speed $v_{\text{safe}}$, and b
 
 ---
 
+## Glossary & Key Technical Terms
+
+| Term | Definition in This Project |
+|---|---|
+| **ROS 2 (Robot Operating System 2)** | An open-source robotics middleware framework using **DDS (Data Distribution Service)** Publish/Subscribe communication. In this project, three live nodes — **Broker (`:9100`)**, **Publisher (`:9101`)**, and **Subscriber (`:9102`)** (plus the native `rclpy` package `ca_bridge`) — exchange sensor data and steering/braking commands between CARLA and MATLAB/Simulink at `20 Hz` with configurable latency and dropout injection. |
+| **Ego Vehicle** | The autonomous vehicle **under our control** (obsidian-black **Tesla Model 3**, wheelbase `L = 2.85 m`, `role_name = hero`), distinguished from surrounding **NPC (Non-Player Character)** traffic vehicles and AI pedestrians. |
+| **`Town10HD_Opt`** | CARLA 0.9.15's **Optimized High-Definition Urban Map**. The `_Opt` suffix denotes modular, memory-optimized map layers (roads, buildings, sidewalks, foliage) that maintain HD visual quality with faster load times and steadier frame rates. |
+| **LiDAR 360°** | *Light Detection and Ranging* — a roof-mounted 32-channel laser scanner (`140,000 pts/s`, `60 m` range) returning 3D point clouds to detect both dynamic vehicles/pedestrians and static hazards (curbs, poles, bins, walls) front and rear. |
+| **ComVis (Computer Vision)** | Dual RGB camera perception (`Front` `320×180` + `Rear Backup` `220×124`) performing 3D-to-2D pinhole projection to classify **`CAR`**, **`PERSON`**, and **`RED LIGHT!`**. |
+| **TTC & `d_safe`** | **Time-to-Collision (TTC)** estimates seconds until impact along the vehicle's curved path; **`d_safe`** is the dynamic stopping distance envelope that expands automatically with vehicle speed and ROS 2 communication latency. |
+| **PC-Shield / Safety Shield** | Our **Predictive Causal AI Safety Shield** — a mandatory supervisory layer overriding unsafe RL actions, enforcing multi-horizon risk scoring (`0–100`), pedestrian uncertainty cones, double-yellow lane legality, and reverse braking (`REV_STOP!`). |
+| **Stanley Controller & CTE** | A geometric lateral path-tracking law (*Hoffmann et al., 2007*) combining heading error and **Cross-Track Error (CTE)** (signed lateral distance from the target lane centerline) to steer smoothly. |
+| **MBD (Model-Based Design)** | Developing and verifying control systems using executable visual models (**Simulink `.slx`** and optional **System Composer**) before real-world vehicle deployment. |
+| **Latency / Dropout / Jitter** | Adverse network conditions tested in our 9-scenario robustness suite: **latency** = message delay (`50–250 ms`), **dropout** = lost packets (`10–20%`), and **jitter** = irregular timing variance (`80 ± 60 ms`). |
+
+---
+
 ## References
 1. Hoffmann, G. M., Tomlin, C. J., Montemerlo, M., & Thrun, S. (2007). *Autonomous Automobile Trajectory Tracking for Off-Road Driving: Controller Design, Experimental Validation and Racing.* IEEE ACC.
 2. Vogel, K. (2003). *A Comparison of Headway and Time to Collision as Safety Indicators.* Accident Analysis & Prevention.
