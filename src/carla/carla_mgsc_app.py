@@ -596,6 +596,7 @@ def run_carla_session(cfg):
     fuel_rate_ema = [7.4]  # smoothed L/100km
     last_loop_t = [time.time()]
     reverse_mode = [False]  # [B] Backup / Reverse with rear ComVis + auto-stop guard
+    arrived_at_t = [None]
 
     # Optional automatic MP4 recorder (uses ffmpeg stdin pipe)
     rec_proc = None
@@ -956,6 +957,15 @@ def run_carla_session(cfg):
                     cmd["ai_risk"] = 18.0
                     cmd["ai_cause"] = "PARKING_CURB_ALIGN"
             if arrived[0]:
+                if arrived_at_t[0] is None:
+                    arrived_at_t[0] = now
+                elif tour_mode and (now - arrived_at_t[0] > 4.0):
+                    # Auto-advance to next destination during tour recordings so car never sits parked!
+                    custom_dest[0] = None
+                    dest_idx[0] = (dest_idx[0] + 1) % len(dest_presets)
+                    route_dirty[0] = True
+                    arrived[0] = False
+                    arrived_at_t[0] = None
                 cmd["state"] = "PARK_HOLD" if curb_pocket_blocked else "PARKED_CURB"
                 cmd["steer"] = 0.0  # Straighten wheels neatly when parked!
                 cmd["ai_risk"] = 0.0
@@ -968,6 +978,7 @@ def run_carla_session(cfg):
                         snd["arrive"].play()
             else:
                 arrived_played[0] = False
+                arrived_at_t[0] = None
                 if red_light and speed < 0.8 and cmd["state"] == "BRAKE":
                     cmd["state"] = "RED_LIGHT"
                 elif parking_curb and cmd["brake"] < 0.7:
