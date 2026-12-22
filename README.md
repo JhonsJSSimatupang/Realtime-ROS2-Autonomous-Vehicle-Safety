@@ -2,6 +2,20 @@
 
 **MathWorks Global Student Challenge 2026 — Robotics Track**
 
+![MATLAB R2025b](https://img.shields.io/badge/MATLAB-R2025b-0076A8?style=flat-square&logo=mathworks&logoColor=white)
+![Simulink](https://img.shields.io/badge/Simulink-MBD%20%7C%20521%20samples-E16737?style=flat-square)
+![ROS 2](https://img.shields.io/badge/ROS%202-Humble%20%7C%20DDS%20%2F%20UDP-22314E?style=flat-square&logo=ros&logoColor=white)
+![CARLA 0.9.15](https://img.shields.io/badge/CARLA-0.9.15-00AEEF?style=flat-square)
+![Unreal Engine 4.26](https://img.shields.io/badge/Unreal%20Engine-4.26-0E1128?style=flat-square&logo=unrealengine&logoColor=white)
+![Python 3.7](https://img.shields.io/badge/Python-3.7.12-3776AB?style=flat-square&logo=python&logoColor=white)
+![NumPy](https://img.shields.io/badge/NumPy-1.21.6-013243?style=flat-square&logo=numpy&logoColor=white)
+![Pygame](https://img.shields.io/badge/Pygame-2.6.1-2EA44F?style=flat-square)
+![Pillow](https://img.shields.io/badge/Pillow-PIL-4B8BBE?style=flat-square)
+![FFmpeg](https://img.shields.io/badge/FFmpeg-H.264%20%2F%20AAC-007808?style=flat-square&logo=ffmpeg&logoColor=white)
+![Unit Tests](https://img.shields.io/badge/Unit%20Tests-10%2F10%20PASSED-2EA44F?style=flat-square)
+![Robustness](https://img.shields.io/badge/Robustness-9%2F9%20%7C%200%20Collisions-2EA44F?style=flat-square)
+![License](https://img.shields.io/badge/License-BSD--2--Clause-555555?style=flat-square)
+
 ![HD Ego Vehicle Showcase — Third-Person View with 3D AR Corridor, Rear Backup Camera, and 3D Proximity Radar](results/hero_tpp_hd.jpg)
 *Hero Showcase (TPP): Obsidian-black Tesla Model 3 operating in CARLA `Town10HD_Opt` with 32-channel 360° rainbow LiDAR, front and rear ComVis cameras (`CAR 3m`), glare-free 3D AR safety corridor, Google-Maps style navigation radar, 3D Proximity Radar (`REAR : 3.9 m | FRONT: CLEAR`), and real-time reverse auto-stop (`REV_STOP!`).*
 
