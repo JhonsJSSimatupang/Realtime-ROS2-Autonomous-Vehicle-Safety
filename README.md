@@ -57,6 +57,15 @@ https://github.com/ezra1702/Realtime-ROS2-Autonomous-Vehicle-Safety/raw/main/res
 | ![Latest FPP Dual LCD Cockpit](results/hero_fpp_hd.jpg) | ![Latest TPP Reverse & Proximity Radar](results/hero_tpp_hd.jpg) |
 | *Updated `FPP` cockpit displaying the Cluster LCD (`km/h`, Gear `P/D`, Fuel `42.4 L / 77%`, predicted range `~229 km`, `L/100km`, TTC bar, live rotating steering wheel) and Infotainment LCD (`ROS 2` link, `SHIELD`, destination `B`, `ComVis`, and `PC-AI` causal risk explanation).* | *Updated `TPP` view demonstrating the glare-free projected 3D AR corridor, rear backup camera with dynamic steering guidelines detecting the approaching red vehicle (`CAR 3m`), and active `REV_STOP!` braking.* |
 
+### Live ROS 2 Communication Stack (3 Active Terminals + CARLA Closed-Loop)
+
+![3 Live ROS 2 Terminals with Upgraded CARLA Dual-LCD HUD](results/latest_ros2_live_hd.jpg)
+*Figure 1: Live closed-loop integration displaying the upgraded CARLA Dual-LCD HUD (left) operating simultaneously alongside the three active ROS 2 terminals (right) — Broker (`:9100`, green), Publisher (`:9101`, blue), and Subscriber (`:9102`, yellow).*
+
+The three color-coded terminals provide complete, transparent observability into the real-time bidirectional middleware loop. The **green Broker (`src/term_broker.py`, `:9100`)** acts as the central relay between CARLA and MATLAB/Simulink, handling handshake notifications (`/ros2/ping`, `/matlab/hello`, `/matlab/stop`), latency injection (`0–300 ms`), packet dropout, and jitter experiments while logging every forwarded `/ego/state` and `/matlab/cmd` packet.
+
+The **blue Publisher (`src/term_publisher.py`, `:9101`)** streams vehicle pose, velocity, and LiDAR obstacle hit counts at `20 Hz` with configurable Gaussian sensor noise, while the **yellow Subscriber (`src/term_subscriber.py`, `:9102`)** verifies safety shield overrides (`SH=OFF/ON`) and dispatches bounded steering and speed commands back to the vehicle plant. For native Linux/WSL2 deployments, the equivalent `rclpy` ROS 2 package is provided in [`src/ros2_ws/src/ca_bridge`](src/ros2_ws/src/ca_bridge).
+
 ---
 
 ## One-Click Quick Start (Single Launch)
