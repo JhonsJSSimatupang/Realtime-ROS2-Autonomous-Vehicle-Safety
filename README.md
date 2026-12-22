@@ -16,6 +16,24 @@
 ![Robustness](https://img.shields.io/badge/Robustness-9%2F9%20%7C%200%20Collisions-2EA44F?style=flat-square)
 ![License](https://img.shields.io/badge/License-BSD--2--Clause-555555?style=flat-square)
 
+---
+
+## Table of Contents
+
+1. [10-Minute Final Demo Video](#10-minute-final-demo-video-play-inline-on-github)
+2. [Latest Cockpit & Driving Views (FPP & TPP)](#latest-cockpit--driving-views-fpp-tpp--live-ros-2-stack)
+3. [One-Click Quick Start (HIGH & LOW Graphics)](#one-click-quick-start-single-launch)
+4. [PC / Laptop & MATLAB Specifications](#pc--laptop--matlab-specifications)
+5. [Paper-Grounded Mathematical Control & Safety Formulation](#paper-grounded-mathematical-control--safety-formulation-matlab--simulink)
+6. [Formal Architecture Diagrams (Monochrome IEEE/ISO)](#formal-architecture-diagrams-monochrome-ieeeiso)
+7. [Simulink Model-Based Design & Core Code](#simulink-model-based-design--subfunctions)
+8. [Quantitative Verification & Robustness Results](#quantitative-verification--robustness-results)
+9. [Complete Project Deliverables Matrix (Judge Checklist)](#complete-project-deliverables-checklist)
+10. [Glossary & Key Technical Terms](#glossary--key-technical-terms)
+11. [References](#references)
+
+---
+
 ![HD Ego Vehicle Showcase — Third-Person View with 3D AR Corridor, Rear Backup Camera, and 3D Proximity Radar](results/hero_tpp_hd.jpg)
 *Hero Showcase (TPP): Obsidian-black Tesla Model 3 operating in CARLA `Town10HD_Opt` with 32-channel 360° rainbow LiDAR, front and rear ComVis cameras (`CAR 3m`), glare-free 3D AR safety corridor, Google-Maps style navigation radar, 3D Proximity Radar (`REAR : 3.9 m | FRONT: CLEAR`), and real-time reverse auto-stop (`REV_STOP!`).*
 
@@ -296,10 +314,57 @@ The lower panels compare learned behavior against injected ROS 2 communication l
 
 ## Complete Project Deliverables Checklist
 
-1. **Engineering Documentation:** [SRS & Component Requirements](docs/SRS_AND_COMPONENT_REQUIREMENTS.md) · [ROS 2 Interface Spec](docs/ROS2_INTERFACE_SPEC.md) · [Test Plan & Verification Report](docs/TEST_PLAN_AND_VERIFICATION_REPORT.md) · [Final Report](docs/FINAL_REPORT.md) · [Monochrome IEEE Diagrams](results/system_architecture_bw_ieee.png)
-2. **System Implementation:** ROS 2 nodes ([`term_broker.py`](src/term_broker.py), [`term_publisher.py`](src/term_publisher.py), [`term_subscriber.py`](src/term_subscriber.py), native [`ca_bridge`](src/ros2_ws/src/ca_bridge)) · MATLAB scripts ([`src/matlab/`](src/matlab/)) · Simulink models ([`CollisionAvoidanceSystem.slx`](src/matlab/CollisionAvoidanceSystem.slx), [`MGSC2026_Architecture.slx`](src/matlab/MGSC2026_Architecture.slx)) · CARLA simulator ([`carla_mgsc_app.py`](src/carla/carla_mgsc_app.py), [`predictive_ai_safety.py`](src/carla/predictive_ai_safety.py)) · One-click launchers ([`START_HIGH_GRAPHICS.bat`](START_HIGH_GRAPHICS.bat), [`START_LOW_GRAPHICS.bat`](START_LOW_GRAPHICS.bat))
-3. **System Testing & Results:** [`src/run_robustness_suite.py`](src/run_robustness_suite.py) · [`results/robustness_logs.csv`](results/robustness_logs.csv) (`4,320` rows) · [`results/robustness_summary.csv`](results/robustness_summary.csv) · Charts & screenshots in [`results/`](results/)
-4. **Final Submission:** `README.md` · [`LICENSE`](LICENSE) (MIT/BSD-2-Clause) · [10-Minute Final Demo Video](results/MGSC2026_10MIN_FULL_DEMO_EN.mp4) · [Final Report](docs/FINAL_REPORT.md) · Public GitHub ([`ezra1702`](https://github.com/ezra1702/Realtime-ROS2-Autonomous-Vehicle-Safety) & [`JhonsJSSimatupang`](https://github.com/JhonsJSSimatupang/Realtime-ROS2-Autonomous-Vehicle-Safety))
+A complete traceability matrix so judges can verify every required item and jump directly to its exact file location.
+
+### 1. Engineering Documentation
+| Status | Deliverable | Exact Location |
+|---|---|---|
+| ✅ Complete | System Requirements Specification (SRS) | [`docs/SRS_AND_COMPONENT_REQUIREMENTS.md`](docs/SRS_AND_COMPONENT_REQUIREMENTS.md) |
+| ✅ Complete | Component Requirements | [`docs/SRS_AND_COMPONENT_REQUIREMENTS.md`](docs/SRS_AND_COMPONENT_REQUIREMENTS.md) |
+| ✅ Complete | System Architecture Diagram (Monochrome IEEE/ISO) | [`results/system_architecture_bw_ieee.png`](results/system_architecture_bw_ieee.png) · [`results/control_pipeline_bw_ieee.png`](results/control_pipeline_bw_ieee.png) |
+| ✅ Complete | ROS 2 Interface Specification | [`docs/ROS2_INTERFACE_SPEC.md`](docs/ROS2_INTERFACE_SPEC.md) |
+| ✅ Complete | Test Plan & Test Cases | [`docs/TEST_PLAN_AND_VERIFICATION_REPORT.md`](docs/TEST_PLAN_AND_VERIFICATION_REPORT.md) |
+| ✅ Complete | Verification & Validation Report | [`docs/TEST_PLAN_AND_VERIFICATION_REPORT.md`](docs/TEST_PLAN_AND_VERIFICATION_REPORT.md) |
+
+### 2. System Implementation
+| Status | Deliverable | Exact Location |
+|---|---|---|
+| ✅ Complete | ROS 2 Source Code (Broker / Publisher / Subscriber) | [`src/term_broker.py`](src/term_broker.py) · [`src/term_publisher.py`](src/term_publisher.py) · [`src/term_subscriber.py`](src/term_subscriber.py) |
+| ✅ Complete | Native ROS 2 `rclpy` Package (`ca_bridge`) | [`src/ros2_ws/src/ca_bridge`](src/ros2_ws/src/ca_bridge) |
+| ✅ Complete | MATLAB Scripts (`.m`) | [`src/matlab/matlab_ros2_carla_loop.m`](src/matlab/matlab_ros2_carla_loop.m) · [`build_simulink_model.m`](src/matlab/build_simulink_model.m) · [`simulink_ros2_hook.m`](src/matlab/simulink_ros2_hook.m) · [`train_rl_safety_shield.m`](src/matlab/train_rl_safety_shield.m) |
+| ✅ Complete | Simulink Models (`.slx`) | [`src/matlab/CollisionAvoidanceSystem.slx`](src/matlab/CollisionAvoidanceSystem.slx) · [`src/matlab/MGSC2026_Architecture.slx`](src/matlab/MGSC2026_Architecture.slx) |
+| 🟡 Ready (License) | System Composer Model (native builder script) | [`src/matlab/build_system_composer_model.m`](src/matlab/build_system_composer_model.m) *(auto-runs natively when System Composer license is active; Simulink MBD `.slx` fallback included)* |
+| ✅ Complete | CARLA + ROS 2 + MATLAB Integration & AI Safety | [`src/carla/carla_mgsc_app.py`](src/carla/carla_mgsc_app.py) · [`src/carla/predictive_ai_safety.py`](src/carla/predictive_ai_safety.py) |
+| ✅ Complete | Configuration Files, Dependencies & One-Click Launchers | [`requirements-carla.txt`](requirements-carla.txt) · [`START_HIGH_GRAPHICS.bat`](START_HIGH_GRAPHICS.bat) · [`START_LOW_GRAPHICS.bat`](START_LOW_GRAPHICS.bat) |
+
+### 3. System Testing
+| Status | Test Scenario | Exact Location |
+|---|---|---|
+| ✅ Passed | Baseline Testing (`0 ms` latency, no disturbance) | [`src/run_robustness_suite.py`](src/run_robustness_suite.py) · [`results/robustness_summary.csv`](results/robustness_summary.csv) |
+| ✅ Passed | Latency Testing (`50 / 150 / 250 ms`) | [`src/run_robustness_suite.py`](src/run_robustness_suite.py) · [`results/robustness_logs.csv`](results/robustness_logs.csv) |
+| ✅ Passed | Data Dropout Testing (`10% / 20%`) | [`src/run_robustness_suite.py`](src/run_robustness_suite.py) · [`results/robustness_logs.csv`](results/robustness_logs.csv) |
+| ✅ Passed | Irregular Communication / Jitter Testing (`80 ± 60 ms`) | [`src/run_robustness_suite.py`](src/run_robustness_suite.py) · [`results/robustness_logs.csv`](results/robustness_logs.csv) |
+| ✅ Passed | ROS 2 Communication Burst Interruption (`1.0 s`) | [`src/run_robustness_suite.py`](src/run_robustness_suite.py) · [`results/robustness_logs.csv`](results/robustness_logs.csv) |
+| ✅ Passed | Normal vs. Disturbed Performance Comparison + 10 Unit Tests | [`results/jury_comparison_table.md`](results/jury_comparison_table.md) · [`tests/`](tests/) |
+
+### 4. Test Results
+| Status | Deliverable | Exact Location |
+|---|---|---|
+| ✅ Complete | Simulation CSV Logs (`4,320` rows) | [`results/robustness_logs.csv`](results/robustness_logs.csv) · [`results/robustness_summary.csv`](results/robustness_summary.csv) |
+| ✅ Complete | Latency & Response Time Charts | [`results/robustness_latency_dropout_chart.png`](results/robustness_latency_dropout_chart.png) |
+| ✅ Complete | Collision Rate / Safe Rate (`0` collisions, `100.0%` safe) | [`results/robustness_latency_dropout_chart.png`](results/robustness_latency_dropout_chart.png) · [`results/jury_comparison_chart.png`](results/jury_comparison_chart.png) |
+| ✅ Complete | Minimum Distance to Obstacle (`2.96–3.11 m`) | [`results/robustness_summary.csv`](results/robustness_summary.csv) · [`results/rl_safety_shield_results.png`](results/rl_safety_shield_results.png) |
+| ✅ Complete | Simulation Screenshots & Performance Analysis | [`results/hero_tpp_hd.jpg`](results/hero_tpp_hd.jpg) · [`results/hero_fpp_hd.jpg`](results/hero_fpp_hd.jpg) · [`results/matlab_live_dashboard_snapshot.png`](results/matlab_live_dashboard_snapshot.png) |
+
+### 5. Final Submission
+| Status | Deliverable | Exact Location / Link |
+|---|---|---|
+| ✅ Complete | Final `README.md` (setup, deps, specs, run guide, results) | [`README.md`](README.md) |
+| ✅ Complete | License (BSD-2-Clause) | [`LICENSE`](LICENSE) |
+| ✅ Complete | 10-Minute Final Demo Video (inline on GitHub, `32.5 MB`) | [`results/MGSC2026_10MIN_FULL_DEMO_EN.mp4`](results/MGSC2026_10MIN_FULL_DEMO_EN.mp4) |
+| ✅ Complete | Final Engineering Report | [`docs/FINAL_REPORT.md`](docs/FINAL_REPORT.md) |
+| ✅ Complete | Public GitHub Repository | [`ezra1702/Realtime-ROS2-Autonomous-Vehicle-Safety`](https://github.com/ezra1702/Realtime-ROS2-Autonomous-Vehicle-Safety) · [`JhonsJSSimatupang/Realtime-ROS2-Autonomous-Vehicle-Safety`](https://github.com/JhonsJSSimatupang/Realtime-ROS2-Autonomous-Vehicle-Safety) |
+| ⏳ Manual | MathWorks Global Student Challenge 2026 Submission Form | Submit the public GitHub URL & demo video via official MathWorks portal |
 
 ---
 
