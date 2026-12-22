@@ -59,9 +59,9 @@ https://github.com/ezra1702/Realtime-ROS2-Autonomous-Vehicle-Safety/raw/main/res
 
 ### Live ROS 2 Communication Stack (3 Active Pure Terminals)
 
-![Authentic Windows Command Prompt Screenshot of 3 ROS 2 Terminals](results/ros2_pure_cmd_screenshot.png)
+![Real Live Windows Terminal Screenshot of 3 Active ROS 2 Terminals](results/ros2_pure_cmd_screenshot.png)
 
-*Figure 1: Three authentic black Command Prompt (`cmd.exe`) windows running the ROS 2 middleware stack simultaneously at `20 Hz` — **Broker (`:9100`)**, **Publisher (`:9101`)**, and **Subscriber (`:9102`)**.*
+*Figure 1: Real live capture of the three color-coded Windows Terminal (`cmd.exe`) windows running simultaneously at `20 Hz` — **Publisher (`:9101`, cyan)**, **Subscriber (`:9102`, yellow)**, and **Broker (`:9100`, green)** with `DROPPED=0`.*
 
 The three color-coded terminals provide complete, transparent observability into the real-time bidirectional middleware loop. The **green Broker (`src/term_broker.py`, `:9100`)** acts as the central relay between CARLA and MATLAB/Simulink, handling handshake notifications (`/ros2/ping`, `/matlab/hello`, `/matlab/stop`), latency injection (`0–300 ms`), packet dropout, and jitter experiments while logging every forwarded `/ego/state` and `/matlab/cmd` packet.
 
