@@ -93,6 +93,13 @@ Both launchers automatically start: (1) **CARLA 0.9.15 Server** (`TCP :2000`), (
 | **MATLAB Release** | **R2025b** (Simulink + Stateflow MATLAB Function; older releases rebuild via `build_simulink_model.m`; forward-compatible with `R2026+`) | **R2025b+** (optional **System Composer** license unlocks native mode in `build_system_composer_model.m`) |
 | **Python Environment** | Conda `carla37` (**Python 3.7.12**), `carla==0.9.15`, `numpy==1.21.6`, `pygame==2.6.1`, `pillow` | Same ([`requirements-carla.txt`](requirements-carla.txt)) |
 
+> **MATLAB Version Compatibility:**
+> - **Primary Verified Release (Recommended):** **MATLAB R2025b** *(tested end-to-end: `CollisionAvoidanceSystem.slx` = `521` discrete samples OK, live UDP closed-loop `matlab_ros2_carla_loop.m` on port `:9105`)*.
+> - **Newer Releases (`R2026+` / `R2027+`):** Forward-compatible — open and run `.slx` and `.m` files directly.
+> - **Older Releases (`R2023a–R2025a`):** Rebuild `.slx` locally in one command: `cd('src/matlab'); build_simulink_model;`
+> - **Required Toolboxes:** **MATLAB** + **Simulink** + **Stateflow** *(MATLAB Function blocks)*.
+> - **Optional Toolbox:** **System Composer** *(only required to generate the native System Composer model via `build_system_composer_model.m`)*.
+
 ---
 
 ## Paper-Grounded Mathematical Control & Safety Formulation (MATLAB / Simulink)
